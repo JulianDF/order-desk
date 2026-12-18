@@ -1,0 +1,125 @@
+"""Loads a request with everything the rules need, and asks the rules about it."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy.orm import Session
+
+from order_desk import rules
+from order_desk.domain import Customer, Line, Order, Product
+from order_desk.service.deps import Blocked, Deps, NotFound
+from order_desk.store import repo
+from order_desk.store.mapping import to_order
+from order_desk.store.tables import RequestRow
+
+READ_ONLY = "This request is read-only after handoff or linking."
+LOCKED_STATUSES = ("submitted", "linked")
+RUNNING_EDIT = "The ERP handoff of this request is running. Try again in a moment."
+# A handoff claim older than this is left over from a crashed attempt.
+HANDOFF_CLAIM_TIMEOUT = timedelta(minutes=5)
+
+
+@dataclass
+class Ctx:
+    row: RequestRow
+    order: Order
+    catalog: dict[str, Product]  # the order's products, candidates and their substitutes
+    customer: Customer | None
+    prices: dict[str, Decimal]  # the customer's prices; empty when the customer is unknown
+    now: datetime
+
+    @property
+    def customer_ids(self) -> set[str]:
+        return {self.customer.id} if self.customer else set()
+
+
+def order_skus(order: Order) -> set[str]:
+    skus = {x.sku for x in order.lines if x.sku}
+    for line in order.lines:
+        skus.update(line.candidates)
+    return skus
+
+
+def load(session: Session, deps: Deps, row: RequestRow) -> Ctx:
+    order = to_order(row)
+    catalog = repo.catalog_with_links(session, order_skus(order))
+    customer = repo.customer(session, order.customer_id)
+    prices = repo.prices(session, customer.id, catalog) if customer else {}
+    return Ctx(row, order, catalog, customer, prices, deps.clock())
+
+
+def reload_catalog(session: Session, ctx: Ctx) -> None:
+    """Re-read products and prices after the order or the cached ERP data changed."""
+    ctx.catalog = repo.catalog_with_links(session, order_skus(ctx.order))
+    ctx.prices = repo.prices(session, ctx.customer.id, ctx.catalog) if ctx.customer else {}
+
+
+def get_row(session: Session, request_id: str, *, lock: bool = False) -> RequestRow:
+    row = repo.get_request(session, request_id, lock=lock)
+    if row is None:
+        raise NotFound(f"Request {request_id} not found")
+    return row
+
+
+def claim_live(row: RequestRow, now: datetime) -> bool:
+    """Whether a handoff of this request is talking to the ERP right now."""
+    claimed = row.handoff_claimed_at
+    return bool(claimed and now - claimed < HANDOFF_CLAIM_TIMEOUT)
+
+
+def ensure_editable(row: RequestRow, now: datetime) -> None:
+    """`now` is `deps.clock()`, so the claim timeout follows the same clock as the claim."""
+    if row.status in LOCKED_STATUSES:
+        raise Blocked(READ_ONLY)
+    if claim_live(row, now):
+        raise Blocked(RUNNING_EDIT)
+
+
+def _gate_args(ctx: Ctx, deps: Deps) -> dict:
+    return {
+        "prices": ctx.prices,
+        "max_qty": deps.max_qty,
+        "stock_max_age": deps.stock_max_age,
+    }
+
+
+def issues(ctx: Ctx, deps: Deps) -> list[str]:
+    """Everything that blocks approval, review prompts and missing prices included."""
+    return rules.order_issues(
+        ctx.order, ctx.catalog, ctx.customer_ids, ctx.now, **_gate_args(ctx, deps)
+    )
+
+
+def checks(ctx: Ctx, deps: Deps) -> list[str]:
+    """The issues without the review prompts: what the clerk still has to resolve."""
+    return rules.checks(ctx.order, ctx.catalog, ctx.customer_ids, ctx.now, **_gate_args(ctx, deps))
+
+
+def handoff_block(ctx: Ctx, deps: Deps) -> str | None:
+    return rules.handoff_block(
+        ctx.order, ctx.catalog, ctx.customer_ids, ctx.now, **_gate_args(ctx, deps)
+    )
+
+
+def unit_prices(ctx: Ctx) -> dict[str, Decimal]:
+    """Prices to show: the customer's, or list prices while the customer is unknown.
+
+    List prices are for display only; an unknown customer blocks approval anyway.
+    """
+    if ctx.customer is not None:
+        return ctx.prices
+    return {sku: p.list_price for sku, p in ctx.catalog.items()}
+
+
+def can_approve_reason(ctx: Ctx, deps: Deps) -> str | None:
+    """Why approval is refused, or None. Approval needs no issues at all, reviews included."""
+    found = issues(ctx, deps)
+    return found[0] if found else None
+
+
+def line_or_404(ctx: Ctx, line_id: str) -> Line:
+    for line in ctx.order.lines:
+        if line.id == line_id:
+            return line
+    raise NotFound(f"Line {line_id} not found on {ctx.order.id}")

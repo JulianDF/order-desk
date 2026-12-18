@@ -1,0 +1,19 @@
+{
+  "name": "Kav",
+  "tagline": "SUPPLY WORKSPACE",
+  "colors": {
+    "primary": "#142e32",
+    "primary_contrast": "#dbe6df",
+    "accent": "#cde7bb",
+    "action": "#1a5c4d",
+    "background": "#f6f7f2",
+    "surface": "#ffffff",
+    "surface_alt": "#edf4ed",
+    "text": "#193237",
+    "muted": "#687773",
+    "border": "#e0e6df",
+    "success": "#50896b",
+    "warning": "#9a5a19",
+    "danger": "#9e4039"
+  }
+}

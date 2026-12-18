@@ -1,0 +1,10 @@
+{
+  "fits": {
+    "ITEM-100": ["ITEM-100-LID"],
+    "ITEM-200": ["ITEM-100-LID", "ITEM-200-LID"]
+  },
+  "substitutes": {
+    "ITEM-100": ["ITEM-101"],
+    "ITEM-100-LID": ["ITEM-101-LID"]
+  }
+}

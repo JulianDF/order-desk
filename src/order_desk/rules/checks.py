@@ -1,0 +1,157 @@
+"""Blocking checks for lines and orders. The reason strings go to the clerk and the API."""
+
+from collections.abc import Collection, Mapping
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from order_desk.domain import Line, Order, Product
+from order_desk.rules.pricing import base_units, missing_prices
+
+DEFAULT_MAX_LINE_QTY = 1000
+DEFAULT_STOCK_MAX_AGE = timedelta(minutes=60)
+
+NO_MATCH = "No supported catalog match"
+CONFIRM_PRODUCT = "Confirm product"
+CONFIRM_UNIT = "Confirm selling unit"
+CONFIRM_QTY = "Confirm requested quantity"
+DOES_NOT_FIT = "Does not fit the selected product"
+IDENTIFY_CUSTOMER = "Identify the customer"
+RESOLVE_DUPLICATE = "Resolve the possible duplicate"
+REFRESH_STOCK = "Refresh the stock snapshot"
+ADD_LINE = "Add an order line"
+AWAITING_REPLY = "Waiting for customer clarification"
+NO_PRICE = "No price for this customer"
+REVIEW_PREFIX = "Review line"
+
+
+def quantity_message(max_qty: int) -> str:
+    return f"Enter a whole quantity from 1 to {max_qty:,}"
+
+
+def _valid_quantity(qty: int | float | None, max_qty: int) -> bool:
+    if qty is None or isinstance(qty, bool):
+        return False
+    if isinstance(qty, float) and not qty.is_integer():
+        return False
+    return 1 <= qty <= max_qty
+
+
+def demand_for_sku(order: Order, product: Product) -> int | float:
+    """Base units asked for across every line of the order that uses this SKU."""
+    return sum(base_units(product, x) for x in order.lines if x.sku == product.sku)
+
+
+def is_stock_stale(order: Order, now: datetime, max_age: timedelta = DEFAULT_STOCK_MAX_AGE) -> bool:
+    """Stock is out of date when it was never read or was read longer than `max_age` ago."""
+    if order.stock_checked_at is None:
+        return True
+    return now - order.stock_checked_at > max_age
+
+
+def line_issues(
+    order: Order,
+    line: Line,
+    catalog: Mapping[str, Product],
+    *,
+    max_qty: int = DEFAULT_MAX_LINE_QTY,
+) -> list[str]:
+    """Reasons this line cannot be reviewed, in a fixed order."""
+    product = catalog.get(line.sku or "")
+    if product is None:
+        return [NO_MATCH]
+    issues: list[str] = []
+    if not line.sku_confirmed:
+        issues.append(CONFIRM_PRODUCT)
+    if not _valid_quantity(line.qty, max_qty):
+        issues.append(quantity_message(max_qty))
+    if line.unit not in product.units or not line.unit_confirmed:
+        issues.append(CONFIRM_UNIT)
+    if line.qty_confirmed is False:
+        issues.append(CONFIRM_QTY)
+    if line.for_line:
+        target = next((x for x in order.lines if x.id == line.for_line), None)
+        main = catalog.get(target.sku or "") if target else None
+        if main is None or product.sku not in main.fits:
+            issues.append(DOES_NOT_FIT)
+    demand = demand_for_sku(order, product)
+    if demand > product.stock:
+        issues.append(f"Short by {demand - product.stock:,} pieces")
+    return issues
+
+
+def order_issues(
+    order: Order,
+    catalog: Mapping[str, Product],
+    customers: Collection[str],
+    now: datetime,
+    *,
+    prices: Mapping[str, Decimal],
+    max_qty: int = DEFAULT_MAX_LINE_QTY,
+    stock_max_age: timedelta = DEFAULT_STOCK_MAX_AGE,
+) -> list[str]:
+    """Everything that stops approval, in a fixed order. `customers` holds known ids and
+    `prices` the customer's price per base unit by SKU. A line whose product has no price is
+    never priced at zero: it blocks. That is asked only once the customer is known; until
+    then "Identify the customer" blocks."""
+    result: list[str] = []
+    known = bool(order.customer_id) and order.customer_id in customers
+    if not known:
+        result.append(IDENTIFY_CUSTOMER)
+    no_price = set(missing_prices(order, catalog, prices)) if known else set()
+    if order.duplicate_of and not order.duplicate_resolved:
+        result.append(RESOLVE_DUPLICATE)
+    if is_stock_stale(order, now, stock_max_age):
+        result.append(REFRESH_STOCK)
+    if not order.lines:
+        result.append(ADD_LINE)
+    for i, line in enumerate(order.lines, start=1):
+        result.extend(f"Line {i}: {x}" for x in line_issues(order, line, catalog, max_qty=max_qty))
+        if line.sku in no_price:
+            result.append(f"Line {i}: {NO_PRICE}")
+        if not line.reviewed:
+            result.append(f"{REVIEW_PREFIX} {i}")
+    if order.awaiting_reply:
+        result.append(AWAITING_REPLY)
+    return result
+
+
+def checks(
+    order: Order,
+    catalog: Mapping[str, Product],
+    customers: Collection[str],
+    now: datetime,
+    *,
+    prices: Mapping[str, Decimal],
+    max_qty: int = DEFAULT_MAX_LINE_QTY,
+    stock_max_age: timedelta = DEFAULT_STOCK_MAX_AGE,
+) -> list[str]:
+    """The issues the clerk has to fix: `order_issues` without the line review prompts."""
+    return [
+        x
+        for x in order_issues(
+            order,
+            catalog,
+            customers,
+            now,
+            prices=prices,
+            max_qty=max_qty,
+            stock_max_age=stock_max_age,
+        )
+        if not x.startswith(REVIEW_PREFIX)
+    ]
+
+
+def offered_substitutes(
+    product: Product, line: Line, catalog: Mapping[str, Product]
+) -> list[Product]:
+    """Approved substitutes with enough stock for this line's quantity and unit.
+
+    The list is a recommendation only. It takes effect when the clerk records that the
+    customer agreed.
+    """
+    offered = []
+    for sku in product.substitutes:
+        sub = catalog.get(sku)
+        if sub is not None and base_units(sub, line) <= sub.stock:
+            offered.append(sub)
+    return offered

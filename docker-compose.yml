@@ -1,0 +1,75 @@
+# Works with no .env file (demo mode). Set variables in .env to configure real connectors.
+services:
+  app:
+    build: .
+    ports:
+      - "${APP_BIND:-127.0.0.1:8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://orderdesk:orderdesk@db:5432/orderdesk}
+      SECRET_KEY: ${SECRET_KEY:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      DATA_DIR: /data
+      # The process listens on 0.0.0.0 inside the container. This tells it where the port is
+      # really published, so it can refuse the default demo login on a public address.
+      PUBLISHED_BIND: ${APP_BIND:-127.0.0.1:8000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      ERP_PROVIDER: ${ERP_PROVIDER:-}
+      PRIORITY_BASE_URL: ${PRIORITY_BASE_URL:-}
+      PRIORITY_USERNAME: ${PRIORITY_USERNAME:-}
+      PRIORITY_PASSWORD: ${PRIORITY_PASSWORD:-}
+      PRIORITY_TOKEN: ${PRIORITY_TOKEN:-}
+      PRIORITY_APP_ID: ${PRIORITY_APP_ID:-}
+      PRIORITY_APP_KEY: ${PRIORITY_APP_KEY:-}
+      PRIORITY_TIMEOUT: ${PRIORITY_TIMEOUT:-}
+      PRIORITY_REFERENCE_FIELD: ${PRIORITY_REFERENCE_FIELD:-}
+      PRIORITY_BASE_PRICE_LIST: ${PRIORITY_BASE_PRICE_LIST:-}
+      PRIORITY_WAREHOUSES: ${PRIORITY_WAREHOUSES:-}
+      PRIORITY_PART_FILTER: ${PRIORITY_PART_FILTER:-}
+      PRIORITY_CURRENCY: ${PRIORITY_CURRENCY:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_GRAPH_VERSION: ${WHATSAPP_GRAPH_VERSION:-}
+      WEBFORM_SECRET: ${WEBFORM_SECRET:-}
+      WEBFORM_REQUIRE_TIMESTAMP: ${WEBFORM_REQUIRE_TIMESTAMP:-}
+      MAILBOX_WEBHOOK_SECRET: ${MAILBOX_WEBHOOK_SECRET:-}
+      MAILBOX_REQUIRE_TIMESTAMP: ${MAILBOX_REQUIRE_TIMESTAMP:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_SECURITY: ${SMTP_SECURITY:-}
+      STOCK_MAX_AGE_MINUTES: ${STOCK_MAX_AGE_MINUTES:-}
+      MAX_LINE_QTY: ${MAX_LINE_QTY:-}
+      REQUEST_ID_PREFIX: ${REQUEST_ID_PREFIX:-}
+      CURRENCY: ${CURRENCY:-}
+    volumes:
+      - uploads:/data
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: orderdesk
+      POSTGRES_PASSWORD: orderdesk
+      POSTGRES_DB: orderdesk
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orderdesk -d orderdesk"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
+  uploads:

@@ -1,0 +1,1063 @@
+[
+  {
+    "sku": "CUP-350",
+    "name": "Clear cold cup · 350 ml",
+    "category": "Cups",
+    "units": {
+      "carton": 1000,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 34000,
+    "list_price": "0.16",
+    "fits": [
+      "LID-95",
+      "LID-95R"
+    ],
+    "substitutes": []
+  },
+  {
+    "sku": "CUP-500",
+    "name": "Clear cold cup · 500 ml",
+    "category": "Cups",
+    "units": {
+      "carton": 1000,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 22000,
+    "list_price": "0.22",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "LID-95",
+    "name": "Flat lid · 95 mm",
+    "category": "Lids",
+    "units": {
+      "carton": 1000,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 1000,
+    "list_price": "0.09",
+    "fits": [],
+    "substitutes": [
+      "LID-95R"
+    ]
+  },
+  {
+    "sku": "LID-95R",
+    "name": "Recycled flat lid · 95 mm",
+    "category": "Lids",
+    "units": {
+      "carton": 1000,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 12000,
+    "list_price": "0.11",
+    "fits": [],
+    "substitutes": [
+      "LID-95"
+    ]
+  },
+  {
+    "sku": "FORK-B",
+    "name": "White fork · heavy duty",
+    "category": "Cutlery",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 42000,
+    "list_price": "0.08",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "BOX-750",
+    "name": "Takeaway container · 750 ml",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 15000,
+    "list_price": "0.39",
+    "fits": [],
+    "substitutes": [
+      "BOX-750R"
+    ]
+  },
+  {
+    "sku": "BOX-750R",
+    "name": "Recycled container · 750 ml",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 18000,
+    "list_price": "0.43",
+    "fits": [],
+    "substitutes": [
+      "BOX-750"
+    ]
+  },
+  {
+    "sku": "NAP-W",
+    "name": "White napkin · 2 ply",
+    "category": "Tableware",
+    "units": {
+      "carton": 2000,
+      "sleeve": 200,
+      "piece": 1
+    },
+    "stock": 60000,
+    "list_price": "0.035",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "SPOON-W",
+    "name": "White dessert spoon",
+    "category": "Cutlery",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 23000,
+    "list_price": "0.065",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "BAG-K",
+    "name": "Kraft carrier bag · medium",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 8000,
+    "list_price": "0.72",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-100",
+    "name": "Paper cup · size 1",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 4000,
+    "list_price": "0.25",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-101",
+    "name": "Food container · size 1",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 4500,
+    "list_price": "0.42",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-102",
+    "name": "Cutlery set · size 1",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 2500,
+    "list_price": "0.74",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-103",
+    "name": "Paper plate · size 1",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 11000,
+    "list_price": "0.18",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-104",
+    "name": "Carrier bag · size 1",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 3000,
+    "list_price": "0.68",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-105",
+    "name": "Container lid · size 1",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 6500,
+    "list_price": "0.15",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-106",
+    "name": "Paper cup · size 2",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 7000,
+    "list_price": "0.27",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-107",
+    "name": "Food container · size 2",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 7500,
+    "list_price": "0.44",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-108",
+    "name": "Cutlery set · size 2",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 4000,
+    "list_price": "0.76",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-109",
+    "name": "Paper plate · size 2",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 17000,
+    "list_price": "0.2",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-110",
+    "name": "Carrier bag · size 2",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 4500,
+    "list_price": "0.6",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-111",
+    "name": "Container lid · size 2",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 9500,
+    "list_price": "0.17",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-112",
+    "name": "Paper cup · size 3",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 10000,
+    "list_price": "0.29",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-113",
+    "name": "Food container · size 3",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 10500,
+    "list_price": "0.46",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-114",
+    "name": "Cutlery set · size 3",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 5500,
+    "list_price": "0.78",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-115",
+    "name": "Paper plate · size 3",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 8000,
+    "list_price": "0.12",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-116",
+    "name": "Carrier bag · size 3",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 2250,
+    "list_price": "0.62",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-117",
+    "name": "Container lid · size 3",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 5000,
+    "list_price": "0.19",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-118",
+    "name": "Paper cup · size 4",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 5500,
+    "list_price": "0.31",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-119",
+    "name": "Food container · size 4",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 6000,
+    "list_price": "0.48",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-120",
+    "name": "Cutlery set · size 4",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 3250,
+    "list_price": "0.7",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-121",
+    "name": "Paper plate · size 4",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 14000,
+    "list_price": "0.14",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-122",
+    "name": "Carrier bag · size 4",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 3750,
+    "list_price": "0.64",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-123",
+    "name": "Container lid · size 4",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 8000,
+    "list_price": "0.21",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-124",
+    "name": "Paper cup · size 5",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 8500,
+    "list_price": "0.33",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-125",
+    "name": "Food container · size 5",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 9000,
+    "list_price": "0.4",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-126",
+    "name": "Cutlery set · size 5",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 4750,
+    "list_price": "0.72",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-127",
+    "name": "Paper plate · size 5",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 20000,
+    "list_price": "0.16",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-128",
+    "name": "Carrier bag · size 5",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 5250,
+    "list_price": "0.66",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-129",
+    "name": "Container lid · size 5",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 11000,
+    "list_price": "0.23",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-130",
+    "name": "Paper cup · size 6",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 4000,
+    "list_price": "0.25",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-131",
+    "name": "Food container · size 6",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 4500,
+    "list_price": "0.42",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-132",
+    "name": "Cutlery set · size 6",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 2500,
+    "list_price": "0.74",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-133",
+    "name": "Paper plate · size 6",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 11000,
+    "list_price": "0.18",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-134",
+    "name": "Carrier bag · size 6",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 3000,
+    "list_price": "0.68",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-135",
+    "name": "Container lid · size 6",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 6500,
+    "list_price": "0.15",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-136",
+    "name": "Paper cup · size 7",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 7000,
+    "list_price": "0.27",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-137",
+    "name": "Food container · size 7",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 7500,
+    "list_price": "0.44",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-138",
+    "name": "Cutlery set · size 7",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 4000,
+    "list_price": "0.76",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-139",
+    "name": "Paper plate · size 7",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 17000,
+    "list_price": "0.2",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-140",
+    "name": "Carrier bag · size 7",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 4500,
+    "list_price": "0.6",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-141",
+    "name": "Container lid · size 7",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 9500,
+    "list_price": "0.17",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-142",
+    "name": "Paper cup · size 8",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 10000,
+    "list_price": "0.29",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-143",
+    "name": "Food container · size 8",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 10500,
+    "list_price": "0.46",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-144",
+    "name": "Cutlery set · size 8",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 5500,
+    "list_price": "0.78",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-145",
+    "name": "Paper plate · size 8",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 8000,
+    "list_price": "0.12",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-146",
+    "name": "Carrier bag · size 8",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 2250,
+    "list_price": "0.62",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-147",
+    "name": "Container lid · size 8",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 5000,
+    "list_price": "0.19",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-148",
+    "name": "Paper cup · size 9",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 5500,
+    "list_price": "0.31",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-149",
+    "name": "Food container · size 9",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 6000,
+    "list_price": "0.48",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-150",
+    "name": "Cutlery set · size 9",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 3250,
+    "list_price": "0.7",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-151",
+    "name": "Paper plate · size 9",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 14000,
+    "list_price": "0.14",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-152",
+    "name": "Carrier bag · size 9",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 3750,
+    "list_price": "0.64",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-153",
+    "name": "Container lid · size 9",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 8000,
+    "list_price": "0.21",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-154",
+    "name": "Paper cup · size 10",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 8500,
+    "list_price": "0.33",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-155",
+    "name": "Food container · size 10",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 9000,
+    "list_price": "0.4",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-156",
+    "name": "Cutlery set · size 10",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 4750,
+    "list_price": "0.72",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-157",
+    "name": "Paper plate · size 10",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 20000,
+    "list_price": "0.16",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-158",
+    "name": "Carrier bag · size 10",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 5250,
+    "list_price": "0.66",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-159",
+    "name": "Container lid · size 10",
+    "category": "Lids",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 11000,
+    "list_price": "0.23",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-160",
+    "name": "Paper cup · size 11",
+    "category": "Cups",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 4000,
+    "list_price": "0.25",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-161",
+    "name": "Food container · size 11",
+    "category": "Containers",
+    "units": {
+      "carton": 500,
+      "sleeve": 50,
+      "piece": 1
+    },
+    "stock": 4500,
+    "list_price": "0.42",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-162",
+    "name": "Cutlery set · size 11",
+    "category": "Cutlery",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 2500,
+    "list_price": "0.74",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-163",
+    "name": "Paper plate · size 11",
+    "category": "Tableware",
+    "units": {
+      "carton": 1000,
+      "sleeve": 100,
+      "piece": 1
+    },
+    "stock": 11000,
+    "list_price": "0.18",
+    "fits": [],
+    "substitutes": []
+  },
+  {
+    "sku": "KV-164",
+    "name": "Carrier bag · size 11",
+    "category": "Bags",
+    "units": {
+      "carton": 250,
+      "sleeve": 25,
+      "piece": 1
+    },
+    "stock": 3000,
+    "list_price": "0.68",
+    "fits": [],
+    "substitutes": []
+  }
+]

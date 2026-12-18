@@ -1,0 +1,251 @@
+"""Queue, request detail and one POST endpoint per clerk action. Each action answers with the
+updated request detail, so the front end renders exactly what the server decided."""
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from order_desk.api.deps import DepsDep
+from order_desk.service import actions, handoff, views
+from order_desk.service.deps import Deps
+
+router = APIRouter()
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CustomerBody(Body):
+    customer_id: str = Field(min_length=1, max_length=100)
+
+
+class SkuBody(Body):
+    sku: str = Field(min_length=1, max_length=100)
+
+
+class QtyBody(Body):
+    qty: int | float | None
+
+
+class UnitBody(Body):
+    unit: str = Field(min_length=1, max_length=40)
+
+
+class NewLineBody(Body):
+    sku: str = Field(min_length=1, max_length=100)
+    qty: int | float | None
+    unit: str = Field(min_length=1, max_length=40)
+
+
+class SubstituteBody(Body):
+    sku: str = Field(min_length=1, max_length=100)
+    customer_agreed: bool
+
+
+class TextBody(Body):
+    text: str
+
+
+class OptionalTextBody(Body):
+    text: str | None = None
+
+
+class OwnerBody(Body):
+    owner: str
+
+
+class NotesBody(Body):
+    notes: str
+
+
+Detail = dict[str, Any]
+
+
+def _detail(deps: Deps, request_id: str) -> Detail:
+    return views.request_detail(deps, request_id)
+
+
+@router.get("/requests")
+def list_requests(
+    deps: DepsDep,
+    channel: Literal["all", "whatsapp", "email", "web"] = "all",
+    status: Literal["open", "checks", "waiting", "held", "submitted", "linked", "all"] = "open",
+    q: str = Query("", max_length=200),
+) -> dict[str, Any]:
+    return views.queue(deps, channel, status, q)
+
+
+@router.get("/requests/{request_id}")
+def get_request(request_id: str, deps: DepsDep) -> Detail:
+    return _detail(deps, request_id)
+
+
+@router.get("/requests/{request_id}/export")
+def export_request(request_id: str, deps: DepsDep) -> dict[str, Any]:
+    return views.export(deps, request_id)
+
+
+# -- request-level actions -------------------------------------------------------------
+
+
+@router.post("/requests/{request_id}/customer")
+def pick_customer(request_id: str, body: CustomerBody, deps: DepsDep) -> Detail:
+    actions.pick_customer(deps, request_id, body.customer_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines")
+def add_line(request_id: str, body: NewLineBody, deps: DepsDep) -> Detail:
+    actions.add_line(deps, request_id, body.sku, body.qty, body.unit)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/review-all")
+def review_all(request_id: str, deps: DepsDep) -> Detail:
+    actions.review_all(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/approve")
+def approve(request_id: str, deps: DepsDep) -> Detail:
+    actions.approve(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/unapprove")
+def unapprove(request_id: str, deps: DepsDep) -> Detail:
+    actions.unapprove(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/hold")
+def hold(request_id: str, deps: DepsDep) -> Detail:
+    actions.hold(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/reopen")
+def reopen(request_id: str, deps: DepsDep) -> Detail:
+    actions.reopen(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/clarification")
+def send_clarification(
+    request_id: str, deps: DepsDep, body: OptionalTextBody | None = None
+) -> Detail:
+    actions.send_clarification(deps, request_id, body.text if body else None)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/reply")
+def send_reply(request_id: str, body: TextBody, deps: DepsDep) -> Detail:
+    actions.send_reply(deps, request_id, body.text)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/refresh-stock")
+def refresh_stock(request_id: str, deps: DepsDep) -> Detail:
+    actions.refresh_stock(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/link-duplicate")
+def link_duplicate(request_id: str, deps: DepsDep) -> Detail:
+    actions.link_duplicate(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/keep-separate")
+def keep_separate(request_id: str, deps: DepsDep) -> Detail:
+    actions.keep_separate(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/owner")
+def assign_owner(request_id: str, body: OwnerBody, deps: DepsDep) -> Detail:
+    actions.assign_owner(deps, request_id, body.owner)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/notes")
+def edit_notes(request_id: str, body: NotesBody, deps: DepsDep) -> Detail:
+    actions.edit_notes(deps, request_id, body.notes)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/redraft")
+def redraft(request_id: str, deps: DepsDep) -> Detail:
+    actions.redraft(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/handoff")
+def create_erp_order(request_id: str, deps: DepsDep) -> Detail:
+    handoff.handoff(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/confirmation/retry")
+def retry_confirmation(request_id: str, deps: DepsDep) -> Detail:
+    actions.retry_confirmation(deps, request_id)
+    return _detail(deps, request_id)
+
+
+# -- line-level actions ----------------------------------------------------------------
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/product")
+def pick_product(request_id: str, line_id: str, body: SkuBody, deps: DepsDep) -> Detail:
+    actions.pick_product(deps, request_id, line_id, body.sku)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/quantity")
+def set_quantity(request_id: str, line_id: str, body: QtyBody, deps: DepsDep) -> Detail:
+    actions.set_quantity(deps, request_id, line_id, body.qty)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/unit")
+def set_unit(request_id: str, line_id: str, body: UnitBody, deps: DepsDep) -> Detail:
+    actions.set_unit(deps, request_id, line_id, body.unit)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/confirm-unit")
+def confirm_unit(request_id: str, line_id: str, deps: DepsDep) -> Detail:
+    actions.confirm_unit(deps, request_id, line_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/confirm-quantity")
+def confirm_quantity(request_id: str, line_id: str, deps: DepsDep) -> Detail:
+    actions.confirm_quantity(deps, request_id, line_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/review")
+def review_line(request_id: str, line_id: str, deps: DepsDep) -> Detail:
+    actions.review_line(deps, request_id, line_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/remove")
+def remove_line(request_id: str, line_id: str, deps: DepsDep) -> Detail:
+    actions.remove_line(deps, request_id, line_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/unlink")
+def unlink_line(request_id: str, line_id: str, deps: DepsDep) -> Detail:
+    actions.unlink_line(deps, request_id, line_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/lines/{line_id}/substitute")
+def accept_substitute(request_id: str, line_id: str, body: SubstituteBody, deps: DepsDep) -> Detail:
+    actions.accept_substitute(deps, request_id, line_id, body.sku, body.customer_agreed)
+    return _detail(deps, request_id)

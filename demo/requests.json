@@ -1,0 +1,706 @@
+[
+  {
+    "id": "K-1042",
+    "customer": "carmel",
+    "channel": "whatsapp",
+    "time": "09:18",
+    "subject": "Cups, lids & forks for tomorrow",
+    "preview": "The big clear cups, matching lids, and five packs of forks.",
+    "sender": "+972555010001",
+    "messages": [
+      {
+        "channel": "whatsapp",
+        "direction": "in",
+        "text": "Hi, for tomorrow morning: two cartons of the big clear cups, matching lids, and five packs of white forks. Thanks!",
+        "time": "09:18"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "CUP-350",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": false,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "the big clear cups",
+        "reason": "“Large” matches two catalog items. History suggests 350 ml; confirm with the customer.",
+        "candidates": [
+          "CUP-350",
+          "CUP-500"
+        ],
+        "for_line": null,
+        "substituted_from": null
+      },
+      {
+        "id": "b",
+        "sku": "LID-95",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": false,
+        "reviewed": false,
+        "source": "matching lids",
+        "reason": "Proposed quantity follows the cups. Customer confirmation is required.",
+        "candidates": [],
+        "for_line": "a",
+        "substituted_from": null
+      },
+      {
+        "id": "c",
+        "sku": "FORK-B",
+        "qty": 5,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": false,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "five packs of forks",
+        "reason": "“Packs” could mean sleeves of 100 or cartons of 1,000.",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": {
+      "text": "Yes, 350 ml like last time. Two cartons of lids and five cartons of forks.",
+      "updates": [
+        {
+          "id": "a",
+          "sku": "CUP-350",
+          "sku_confirmed": true
+        },
+        {
+          "id": "b",
+          "qty_confirmed": true
+        },
+        {
+          "id": "c",
+          "unit": "carton",
+          "unit_confirmed": true
+        }
+      ]
+    }
+  },
+  {
+    "id": "K-1041",
+    "customer": "olive",
+    "channel": "email",
+    "time": "09:12",
+    "subject": "Weekly takeaway order",
+    "preview": "Four cartons of 750 ml containers and two cartons of napkins.",
+    "sender": "orders@olive.example",
+    "messages": [
+      {
+        "channel": "email",
+        "direction": "in",
+        "text": "Hello, please deliver 4 cartons of 750 ml containers and 2 cartons of white napkins tomorrow. Amir",
+        "time": "09:12"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "BOX-750",
+        "qty": 4,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "4 cartons of 750 ml containers",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      },
+      {
+        "id": "b",
+        "sku": "NAP-W",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "2 cartons of white napkins",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1040",
+    "customer": "studio",
+    "channel": "web",
+    "time": "09:05",
+    "subject": "Catering supplies · Thursday",
+    "preview": "Six cartons of heavy-duty forks. Three cartons of spoons.",
+    "sender": "orders@studio.example",
+    "messages": [
+      {
+        "channel": "web",
+        "direction": "in",
+        "text": "6 cartons of heavy-duty white forks and 3 cartons of white spoons. Delivery on Thursday.",
+        "time": "09:05"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "FORK-B",
+        "qty": 6,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "6 cartons of heavy-duty white forks",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      },
+      {
+        "id": "b",
+        "sku": "SPOON-W",
+        "qty": 3,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "3 cartons of white spoons",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1039",
+    "customer": "carmel",
+    "channel": "email",
+    "time": "09:02",
+    "subject": "Re: Tomorrow’s cups order",
+    "preview": "Copy of the request sent on WhatsApp. Please do not order twice.",
+    "sender": "orders@carmel.example",
+    "messages": [
+      {
+        "channel": "email",
+        "direction": "in",
+        "text": "A copy of the order I sent on WhatsApp, K-1042. Please do not order twice.",
+        "time": "09:02"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "CUP-350",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": "K-1042",
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1038",
+    "customer": "garden",
+    "channel": "whatsapp",
+    "time": "08:56",
+    "subject": "More of the usual napkins",
+    "preview": "Ten sleeves of white napkins, tomorrow morning.",
+    "sender": "+972555010005",
+    "messages": [
+      {
+        "channel": "whatsapp",
+        "direction": "in",
+        "text": "Could we have 10 sleeves of white two-ply napkins for tomorrow morning?",
+        "time": "08:56"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "NAP-W",
+        "qty": 10,
+        "unit": "sleeve",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "10 sleeves of white napkins",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1037",
+    "customer": "north",
+    "channel": "web",
+    "time": "08:49",
+    "subject": "Carrier bags for the weekend",
+    "preview": "Two cartons of medium kraft bags.",
+    "sender": "orders@north.example",
+    "messages": [
+      {
+        "channel": "web",
+        "direction": "in",
+        "text": "Two cartons of medium kraft bags for the weekend.",
+        "time": "08:49"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "BAG-K",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "two cartons of medium kraft bags",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1036",
+    "customer": "bread",
+    "channel": "email",
+    "time": "08:43",
+    "subject": "Please add containers",
+    "preview": "The 750 ml containers, but no quantity specified.",
+    "sender": "orders@bread.example",
+    "messages": [
+      {
+        "channel": "email",
+        "direction": "in",
+        "text": "Good morning, could you add 750 ml food containers to the order?",
+        "time": "08:43"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "BOX-750",
+        "qty": null,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "add food containers to the order",
+        "reason": "No quantity appears in the message.",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": {
+      "text": "Three cartons, please.",
+      "updates": [
+        {
+          "id": "a",
+          "qty": 3
+        }
+      ]
+    }
+  },
+  {
+    "id": "K-1035",
+    "customer": "feast",
+    "channel": "whatsapp",
+    "time": "08:37",
+    "subject": "Containers & forks · Friday event",
+    "preview": "Eight cartons of containers and six of forks.",
+    "sender": "+972555010008",
+    "messages": [
+      {
+        "channel": "whatsapp",
+        "direction": "in",
+        "text": "8 cartons of 750 ml containers and 6 cartons of heavy-duty forks for the event.",
+        "time": "08:37"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "BOX-750",
+        "qty": 8,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      },
+      {
+        "id": "b",
+        "sku": "FORK-B",
+        "qty": 6,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1034",
+    "customer": "port",
+    "channel": "email",
+    "time": "08:31",
+    "subject": "Fresh stock check needed",
+    "preview": "Stock snapshot needs to be refreshed before review.",
+    "sender": "orders@port.example",
+    "messages": [
+      {
+        "channel": "email",
+        "direction": "in",
+        "text": "One carton of medium kraft bags, thanks.",
+        "time": "08:31"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "BAG-K",
+        "qty": 1,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": true,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1033",
+    "customer": "daily",
+    "channel": "web",
+    "time": "08:25",
+    "subject": "Lunch service essentials",
+    "preview": "Four cartons of containers. Two cartons of forks.",
+    "sender": "orders@daily.example",
+    "messages": [
+      {
+        "channel": "web",
+        "direction": "in",
+        "text": "4 cartons of 750 ml containers and 2 cartons of heavy-duty white forks.",
+        "time": "08:25"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "BOX-750",
+        "qty": 4,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      },
+      {
+        "id": "b",
+        "sku": "FORK-B",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1032",
+    "customer": null,
+    "channel": "whatsapp",
+    "time": "08:20",
+    "subject": "New number · identify customer",
+    "preview": "A familiar order from an unrecognized phone number.",
+    "sender": "+972555019999",
+    "messages": [
+      {
+        "channel": "whatsapp",
+        "direction": "in",
+        "text": "Hi, this is Tal from Garden Café. 2 cartons of white napkins for tomorrow.",
+        "time": "08:20"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "NAP-W",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1031",
+    "customer": "olive",
+    "channel": "email",
+    "time": "08:14",
+    "subject": "Glass jars requested",
+    "preview": "An item outside the approved catalog needs a manual reply.",
+    "sender": "orders@olive.example",
+    "messages": [
+      {
+        "channel": "email",
+        "direction": "in",
+        "text": "Do you also have 500 ml glass jars? We need ten cartons.",
+        "time": "08:14"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": null,
+        "qty": 10,
+        "unit": "carton",
+        "sku_confirmed": false,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "500 ml glass jars",
+        "reason": "No supported match. Do not substitute food containers for glass jars.",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1030",
+    "customer": "market",
+    "channel": "web",
+    "time": "08:08",
+    "subject": "Small order · review and approve",
+    "preview": "Three sleeves of forks and five sleeves of spoons.",
+    "sender": "orders@market.example",
+    "messages": [
+      {
+        "channel": "web",
+        "direction": "in",
+        "text": "3 sleeves of forks and 5 sleeves of white spoons.",
+        "time": "08:08"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "FORK-B",
+        "qty": 3,
+        "unit": "sleeve",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      },
+      {
+        "id": "b",
+        "sku": "SPOON-W",
+        "qty": 5,
+        "unit": "sleeve",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  },
+  {
+    "id": "K-1029",
+    "customer": "north",
+    "channel": "email",
+    "time": "08:01",
+    "subject": "Clear cups for tomorrow",
+    "preview": "One carton of 500 ml clear cups.",
+    "sender": "orders@north.example",
+    "messages": [
+      {
+        "channel": "email",
+        "direction": "in",
+        "text": "One carton of 500 ml clear cups.",
+        "time": "08:01"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "CUP-500",
+        "qty": 1,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": true,
+    "clarification": null
+  },
+  {
+    "id": "K-1028",
+    "customer": "garden",
+    "channel": "whatsapp",
+    "time": "07:54",
+    "subject": "Napkins · repeat order",
+    "preview": "Two cartons of white napkins.",
+    "sender": "+972555010005",
+    "messages": [
+      {
+        "channel": "whatsapp",
+        "direction": "in",
+        "text": "Two cartons of white napkins, like last time.",
+        "time": "07:54"
+      }
+    ],
+    "lines": [
+      {
+        "id": "a",
+        "sku": "NAP-W",
+        "qty": 2,
+        "unit": "carton",
+        "sku_confirmed": true,
+        "unit_confirmed": true,
+        "qty_confirmed": true,
+        "reviewed": false,
+        "source": "",
+        "reason": "",
+        "candidates": [],
+        "for_line": null,
+        "substituted_from": null
+      }
+    ],
+    "duplicate_of": null,
+    "stale": false,
+    "fail_once": false,
+    "clarification": null
+  }
+]

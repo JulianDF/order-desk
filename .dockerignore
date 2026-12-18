@@ -1,0 +1,13 @@
+.env
+.venv
+.git
+.DS_Store
+*.egg-info
+**/__pycache__
+.pytest_cache
+.ruff_cache
+data
+uploads
+reference
+docs
+tests

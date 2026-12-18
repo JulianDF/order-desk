@@ -1,0 +1,142 @@
+[
+  {
+    "id": "carmel",
+    "name": "Carmel Kitchen",
+    "contact": "Noa Levi",
+    "initials": "NL",
+    "price_factor": "0.94",
+    "delivery": "Tomorrow · 08:00–11:00",
+    "phones": [
+      "+972555010001"
+    ],
+    "emails": [
+      "orders@carmel.example"
+    ]
+  },
+  {
+    "id": "olive",
+    "name": "Olive & Salt",
+    "contact": "Amit Bar",
+    "initials": "AB",
+    "price_factor": "1",
+    "delivery": "Tomorrow · 09:00–12:00",
+    "phones": [
+      "+972555010002"
+    ],
+    "emails": [
+      "orders@olive.example"
+    ]
+  },
+  {
+    "id": "studio",
+    "name": "Studio Catering",
+    "contact": "Roni Shalev",
+    "initials": "RS",
+    "price_factor": "0.9",
+    "delivery": "Tomorrow · 07:00–09:00",
+    "phones": [
+      "+972555010003"
+    ],
+    "emails": [
+      "orders@studio.example"
+    ]
+  },
+  {
+    "id": "market",
+    "name": "Market Table",
+    "contact": "Dana Mor",
+    "initials": "DM",
+    "price_factor": "0.97",
+    "delivery": "Thursday · 10:00–13:00",
+    "phones": [
+      "+972555010004"
+    ],
+    "emails": [
+      "orders@market.example"
+    ]
+  },
+  {
+    "id": "garden",
+    "name": "Garden Café",
+    "contact": "Tal Chen",
+    "initials": "TC",
+    "price_factor": "1",
+    "delivery": "Tomorrow · 08:00–11:00",
+    "phones": [
+      "+972555010005"
+    ],
+    "emails": [
+      "orders@garden.example"
+    ]
+  },
+  {
+    "id": "north",
+    "name": "Northside Deli",
+    "contact": "Shai Even",
+    "initials": "SE",
+    "price_factor": "0.95",
+    "delivery": "Thursday · 09:00–12:00",
+    "phones": [
+      "+972555010006"
+    ],
+    "emails": [
+      "orders@north.example"
+    ]
+  },
+  {
+    "id": "bread",
+    "name": "Bread Corner",
+    "contact": "Yael Ron",
+    "initials": "YR",
+    "price_factor": "1",
+    "delivery": "Tomorrow · 07:00–10:00",
+    "phones": [
+      "+972555010007"
+    ],
+    "emails": [
+      "orders@bread.example"
+    ]
+  },
+  {
+    "id": "feast",
+    "name": "Feast Events",
+    "contact": "Ori Gal",
+    "initials": "OG",
+    "price_factor": "0.92",
+    "delivery": "Thursday · 07:00–09:00",
+    "phones": [
+      "+972555010008"
+    ],
+    "emails": [
+      "orders@feast.example"
+    ]
+  },
+  {
+    "id": "port",
+    "name": "Port Bistro",
+    "contact": "Lior Paz",
+    "initials": "LP",
+    "price_factor": "0.96",
+    "delivery": "Tomorrow · 09:00–12:00",
+    "phones": [
+      "+972555010009"
+    ],
+    "emails": [
+      "orders@port.example"
+    ]
+  },
+  {
+    "id": "daily",
+    "name": "Daily Lunch",
+    "contact": "Adi Noy",
+    "initials": "AN",
+    "price_factor": "1",
+    "delivery": "Tomorrow · 08:00–11:00",
+    "phones": [
+      "+972555010010"
+    ],
+    "emails": [
+      "orders@daily.example"
+    ]
+  }
+]

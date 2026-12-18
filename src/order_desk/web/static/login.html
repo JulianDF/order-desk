@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Order desk: log in</title>
+  <link rel="icon" href="/brand/logo">
+  <link rel="stylesheet" href="/brand.css">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script type="module" src="/static/login.js"></script>
+</head>
+<body>
+  <main class="login-page">
+    <div class="login-card">
+      <div class="login-brand">
+        <img class="brand-logo" id="brand-logo" src="/brand/logo" alt="">
+        <span><span class="brand-name" id="brand-name"></span><span class="brand-sub" id="brand-tagline"></span></span>
+      </div>
+      <h1>Log in</h1>
+      <p class="hint" id="hint"><!--DEMO_HINT--></p>
+      <form id="form" class="form-grid">
+        <label>Username <input type="text" name="username" autocomplete="username" required autofocus></label>
+        <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+        <button class="btn dark" type="submit">Log in</button>
+      </form>
+      <p class="form-error" id="error" role="alert"></p>
+    </div>
+  </main>
+</body>
+</html>
