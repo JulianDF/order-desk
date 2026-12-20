@@ -4,16 +4,19 @@ from collections.abc import Iterable
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from order_desk.actor import current_actor
+from order_desk.contacts import contact_keys
 from order_desk.domain import Customer, Product
 from order_desk.store.mapping import to_customer, to_product, write_customer, write_product
 from order_desk.store.tables import (
     ConnectionRow,
     CounterRow,
+    CustomerContactRow,
     CustomerRow,
     EventRow,
     PriceRow,
@@ -31,8 +34,17 @@ def get_request(session: Session, request_id: str, *, lock: bool = False) -> Req
     return session.scalars(stmt).first()
 
 
-def add_event(session: Session, now: datetime, label: str, request_id: str | None = None) -> None:
-    session.add(EventRow(request_id=request_id, at=now, label=label))
+def add_event(
+    session: Session,
+    now: datetime,
+    label: str,
+    request_id: str | None = None,
+    actor: str | None = None,
+) -> None:
+    """Record an event under `actor`, by default whoever is acting now (see actor.py)."""
+    session.add(
+        EventRow(request_id=request_id, at=now, label=label, actor=actor or current_actor())
+    )
 
 
 def products(session: Session, skus: Iterable[str]) -> dict[str, Product]:
@@ -67,6 +79,7 @@ def replace_catalog(session: Session, items: list[Product], now: datetime) -> No
 
 
 def replace_customers(session: Session, items: list[Customer], now: datetime) -> None:
+    """Mirror the ERP's customers, and rebuild the contact index used to recognise senders."""
     existing = {r.id: r for r in session.scalars(select(CustomerRow))}
     for customer in items:
         row = existing.pop(customer.id, None) or CustomerRow(id=customer.id)
@@ -74,6 +87,11 @@ def replace_customers(session: Session, items: list[Customer], now: datetime) ->
         session.add(row)
     for row in existing.values():
         session.delete(row)
+    session.execute(delete(CustomerContactRow))
+    session.flush()  # the customers exist before their contacts refer to them
+    for customer in items:
+        for kind, value in sorted(contact_keys(customer.phones, customer.emails)):
+            session.add(CustomerContactRow(customer_id=customer.id, kind=kind, value=value))
 
 
 def update_stock(session: Session, stock: dict[str, int], now: datetime) -> None:

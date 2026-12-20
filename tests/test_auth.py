@@ -25,7 +25,7 @@ def test_login_page_shows_demo_credentials(demo_client):
 def test_login_page_hides_hint_outside_demo(prod_client):
     body = prod_client.get("/login").text
     assert "Demo mode" not in body
-    assert "s3cret-pass" not in body
+    assert "s3cret-pass-long" not in body
 
 
 def test_api_requires_login(demo_client):
@@ -57,7 +57,7 @@ def test_login_failure(demo_client):
 def test_login_with_configured_password_outside_demo(prod_client):
     bad = prod_client.post("/login", json={"username": "admin", "password": "admin"})
     assert bad.status_code == 401
-    ok = prod_client.post("/login", json={"username": "admin", "password": "s3cret-pass"})
+    ok = prod_client.post("/login", json={"username": "admin", "password": "s3cret-pass-long"})
     assert ok.status_code == 200
 
 
@@ -71,7 +71,8 @@ def test_logout_ends_session(demo_client):
 
 
 def test_login_page_hides_a_configured_password_in_demo_mode(make_settings):
-    with TestClient(create_app(make_settings(admin_password="my-own-pass"))) as client:
+    settings = make_settings(demo_mode_setting="true", admin_password="my-own-pass")
+    with TestClient(create_app(settings)) as client:
         body = client.get("/login").text
     assert "my-own-pass" not in body
     assert "Demo mode. Username" not in body
@@ -87,19 +88,12 @@ def test_demo_mode_logs_a_clear_line(make_settings, caplog):
     assert "DEMO MODE" in text and "admin / admin" in text and "simulated" in text
 
 
-def test_demo_mode_warns_about_ignored_connector_variables(make_settings, caplog):
-    with caplog.at_level(logging.WARNING):
+def test_inferred_demo_mode_refuses_connector_variables(make_settings):
+    with pytest.raises(ConfigError) as exc:
         create_app(make_settings(priority_base_url="https://erp.test", smtp_host="smtp.test",
                                  llm_model="m"))
-    assert "PRIORITY_BASE_URL" in caplog.text
-    assert "SMTP_HOST" in caplog.text
-    assert "LLM_MODEL" in caplog.text
-
-
-def test_no_ignored_variable_warning_when_nothing_is_set(make_settings, caplog):
-    with caplog.at_level(logging.WARNING):
-        create_app(make_settings())
-    assert "Still in demo mode" not in caplog.text
+    message = str(exc.value)
+    assert "PRIORITY_BASE_URL" in message and "SMTP_HOST" in message and "LLM_MODEL" in message
 
 
 def _resolved(make_settings, **kw):
@@ -118,7 +112,8 @@ def test_public_demo_with_default_login_is_refused(make_settings, host):
 
 
 def test_public_demo_with_own_password_is_allowed(make_settings):
-    check_bind(_resolved(make_settings, admin_password="my-own-pass"), "0.0.0.0")
+    settings = _resolved(make_settings, demo_mode_setting="true", admin_password="my-own-pass")
+    check_bind(settings, "0.0.0.0")
 
 
 def test_default_password_set_explicitly_still_counts_as_default(make_settings):
@@ -152,7 +147,7 @@ def test_main_serves_loopback_demo(monkeypatch, tmp_path):
     served = []
     monkeypatch.setattr("order_desk.main.uvicorn.run", lambda *a, **k: served.append(k))
     main(["--host", "127.0.0.1", "--port", "9001"])
-    assert served == [{"host": "127.0.0.1", "port": 9001}]
+    assert served == [{"host": "127.0.0.1", "port": 9001, "proxy_headers": False}]
 
 
 # --- CSRF -----------------------------------------------------------------------------------
@@ -244,7 +239,8 @@ def test_webhooks_are_exempt_from_the_header_rule(make_settings):
     from fakes import FakeErp
 
     settings = make_settings(
-        erp_provider="priority", webform_secret="shh", admin_password="s3cret-pass", secret_key="k"
+        erp_provider="priority", webform_secret="shh", admin_password="s3cret-pass-long",
+        secret_key="k" * 32,
     )
     app = create_app(settings, connectors=Connectors(erp=FakeErp(), erp_name="fake"))
     with TestClient(app) as client:
@@ -278,14 +274,16 @@ def test_cookie_is_not_secure_by_default_in_demo_mode(make_settings):
 
 
 def test_cookie_is_secure_by_default_outside_demo_mode(make_settings):
-    cookie = _login_cookie(make_settings, prod=True, admin_password="s3cret-pass", secret_key="k")
+    cookie = _login_cookie(
+        make_settings, prod=True, admin_password="s3cret-pass-long", secret_key="k" * 32
+    )
     assert "secure" in cookie
 
 
 def test_cookie_secure_can_be_forced_either_way(make_settings):
     assert "secure" in _login_cookie(make_settings, cookie_secure="true")
     off = _login_cookie(
-        make_settings, prod=True, admin_password="s3cret-pass", secret_key="k",
+        make_settings, prod=True, admin_password="s3cret-pass-long", secret_key="k" * 32,
         cookie_secure="false",
     )
     assert "secure" not in off
@@ -331,10 +329,11 @@ def test_repeated_failures_lock_the_login_with_retry_after(demo_client):
     locked = _bad_login(demo_client)
     assert locked.status_code == 429
     assert int(locked.headers["retry-after"]) > 0
-    # even the right password is refused while locked
+    # even the right password is refused while the wait runs
     right = demo_client.post("/login", json={"username": "admin", "password": "admin"})
     assert right.status_code == 429
-    clock.now += 61
+    # the wait is short, so the real user is not kept out for long
+    clock.now += int(locked.headers["retry-after"])
     assert _good_login(demo_client).status_code == 200
 
 
@@ -366,23 +365,23 @@ def test_many_usernames_from_one_address_are_limited(demo_client):
 
 
 def test_changing_the_password_ends_old_sessions(make_settings):
-    first = _prod_app(make_settings, admin_password="first-pass", secret_key="k")
+    first = _prod_app(make_settings, admin_password="first-password", secret_key="k" * 32)
     with TestClient(first) as client:
-        client.post("/login", json={"username": "admin", "password": "first-pass"})
+        client.post("/login", json={"username": "admin", "password": "first-password"})
         assert client.get("/api/me").status_code == 200
         cookies = dict(client.cookies)
-    new = _prod_app(make_settings, admin_password="second-pass", secret_key="k")
+    new = _prod_app(make_settings, admin_password="second-password", secret_key="k" * 32)
     with TestClient(new) as client:
         client.cookies.update(cookies)
         assert client.get("/api/me").status_code == 401
 
 
 def test_changing_the_secret_ends_old_sessions(make_settings):
-    kw = {"admin_password": "first-pass"}
-    with TestClient(_prod_app(make_settings, secret_key="one", **kw)) as client:
-        client.post("/login", json={"username": "admin", "password": "first-pass"})
+    kw = {"admin_password": "first-password"}
+    with TestClient(_prod_app(make_settings, secret_key="one" * 11, **kw)) as client:
+        client.post("/login", json={"username": "admin", "password": "first-password"})
         cookies = dict(client.cookies)
-    with TestClient(_prod_app(make_settings, secret_key="two", **kw)) as client:
+    with TestClient(_prod_app(make_settings, secret_key="two" * 11, **kw)) as client:
         client.cookies.update(cookies)
         assert client.get("/api/me").status_code == 401
 

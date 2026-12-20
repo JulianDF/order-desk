@@ -15,23 +15,17 @@ function detailText(data, status) {
 // Every state-changing request carries this header; the server refuses it without.
 // It cannot be sent from another site without a CORS preflight, which the server never grants.
 const CSRF_HEADERS = { "X-Requested-With": "order-desk" };
-const SAFE_METHODS = ["GET", "HEAD", "OPTIONS"];
-
-// Safety net: any same-origin fetch that changes state gets the header, even one made directly.
-const nativeFetch = window.fetch.bind(window);
-window.fetch = (input, init = {}) => {
-  const method = String(init.method || (input && input.method) || "GET").toUpperCase();
-  if (SAFE_METHODS.includes(method)) return nativeFetch(input, init);
-  const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
-  if (!headers.has("X-Requested-With")) headers.set("X-Requested-With", CSRF_HEADERS["X-Requested-With"]);
-  return nativeFetch(input, { ...init, headers });
-};
+/** The one place a request is made: adds the header and stays on the same origin. Returns the
+ * response without interpreting it (the login page uses it directly). */
+export async function request(path, options = {}) {
+  const headers = { ...CSRF_HEADERS, ...(options.headers || {}) };
+  return fetch(path, { credentials: "same-origin", ...options, headers });
+}
 
 async function send(path, options) {
   let res;
   try {
-    const headers = { ...CSRF_HEADERS, ...(options.headers || {}) };
-    res = await fetch(path, { credentials: "same-origin", ...options, headers });
+    res = await request(path, options);
   } catch {
     throw new ApiError(0, "Could not reach the server.");
   }

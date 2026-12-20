@@ -7,11 +7,13 @@ the API, the webhook handlers and the drafting worker all call them the same way
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from order_desk.connectors.base import ChannelConnector, ErpConnector
+from order_desk.db import read_session
 from order_desk.extraction.base import Extractor
 from order_desk.rules import DEFAULT_MAX_LINE_QTY, DEFAULT_STOCK_MAX_AGE
 from order_desk.service.catalog_links import CatalogLinks
@@ -53,12 +55,18 @@ class Deps:
     # instead of creating it again (the first call may still take effect). Not used in demo
     # mode, whose simulated ERP fails only before creating.
     handoff_retry_wait: timedelta = DEFAULT_HANDOFF_RETRY_WAIT
+    # Intake settings (service.intake.IntakePolicy); None means its defaults.
+    intake_policy: Any = None
     channel_labels: dict[str, str] = field(
         default_factory=lambda: {"whatsapp": "WhatsApp", "email": "Email", "web": "Website"}
     )
 
     def session(self) -> Session:
         return self.session_factory()
+
+    def read_session(self) -> Session:
+        """A session for views that only read: see db.read_session."""
+        return read_session(self.session_factory)
 
 
 class ServiceError(Exception):

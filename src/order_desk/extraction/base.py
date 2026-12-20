@@ -29,6 +29,11 @@ class ThreadMessage:
     text: str
     channel: str = ""
     subject: str = ""
+    sender: str = ""  # phone number or email address of an inbound message; not sent to the model
+    # True for an inbound message from an address that is neither this request's sender nor
+    # a known contact of its customer (for example one copied in by linking a duplicate). The
+    # model is told to take no order lines or changes from such a message.
+    sender_differs: bool = False
 
 
 @dataclass

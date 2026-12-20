@@ -8,7 +8,9 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://orderdesk:orderdesk@db:5432/orderdesk}
+      # POSTGRES_PASSWORD goes into a URL: use letters, digits, '-', '_' or '.' only.
+      DATABASE_URL: ${DATABASE_URL:-postgresql://orderdesk:${POSTGRES_PASSWORD:-orderdesk}@db:5432/orderdesk}
+      DEMO_MODE: ${DEMO_MODE:-}
       SECRET_KEY: ${SECRET_KEY:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
@@ -17,10 +19,13 @@ services:
       # really published, so it can refuse the default demo login on a public address.
       PUBLISHED_BIND: ${APP_BIND:-127.0.0.1:8000}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_TOKEN_LIMIT_PARAM: ${LLM_TOKEN_LIMIT_PARAM:-}
       ERP_PROVIDER: ${ERP_PROVIDER:-}
       PRIORITY_BASE_URL: ${PRIORITY_BASE_URL:-}
       PRIORITY_USERNAME: ${PRIORITY_USERNAME:-}
@@ -34,15 +39,21 @@ services:
       PRIORITY_WAREHOUSES: ${PRIORITY_WAREHOUSES:-}
       PRIORITY_PART_FILTER: ${PRIORITY_PART_FILTER:-}
       PRIORITY_CURRENCY: ${PRIORITY_CURRENCY:-}
+      PRIORITY_ORDER_STOCK_LAG_HOURS: ${PRIORITY_ORDER_STOCK_LAG_HOURS:-}
+      PRIORITY_TIMEZONE: ${PRIORITY_TIMEZONE:-}
+      PRIORITY_STOCK_KEY: ${PRIORITY_STOCK_KEY:-}
       WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
       WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
       WHATSAPP_GRAPH_VERSION: ${WHATSAPP_GRAPH_VERSION:-}
+      WHATSAPP_CONFIRMATION_TEMPLATE: ${WHATSAPP_CONFIRMATION_TEMPLATE:-}
+      WHATSAPP_TEMPLATE_LANGUAGE: ${WHATSAPP_TEMPLATE_LANGUAGE:-}
       WEBFORM_SECRET: ${WEBFORM_SECRET:-}
       WEBFORM_REQUIRE_TIMESTAMP: ${WEBFORM_REQUIRE_TIMESTAMP:-}
       MAILBOX_WEBHOOK_SECRET: ${MAILBOX_WEBHOOK_SECRET:-}
       MAILBOX_REQUIRE_TIMESTAMP: ${MAILBOX_REQUIRE_TIMESTAMP:-}
+      MAILBOX_TRUST_SENDER: ${MAILBOX_TRUST_SENDER:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
@@ -52,15 +63,22 @@ services:
       STOCK_MAX_AGE_MINUTES: ${STOCK_MAX_AGE_MINUTES:-}
       MAX_LINE_QTY: ${MAX_LINE_QTY:-}
       REQUEST_ID_PREFIX: ${REQUEST_ID_PREFIX:-}
+      DEFAULT_PHONE_COUNTRY_CODE: ${DEFAULT_PHONE_COUNTRY_CODE:-}
+      INBOUND_RATE_PER_SENDER: ${INBOUND_RATE_PER_SENDER:-}
+      HANDOFF_RETRY_WAIT_SECONDS: ${HANDOFF_RETRY_WAIT_SECONDS:-}
+      # A path inside the container: mount the file with the volume line below and set
+      # CATALOG_LINKS_FILE=/config/catalog-links.json in .env.
+      CATALOG_LINKS_FILE: ${CATALOG_LINKS_FILE:-}
       CURRENCY: ${CURRENCY:-}
     volumes:
       - uploads:/data
+      # - ./catalog-links.json:/config/catalog-links.json:ro
 
   db:
     image: postgres:16
     environment:
       POSTGRES_USER: orderdesk
-      POSTGRES_PASSWORD: orderdesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orderdesk}
       POSTGRES_DB: orderdesk
     volumes:
       - pgdata:/var/lib/postgresql/data

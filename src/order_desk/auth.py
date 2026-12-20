@@ -9,31 +9,27 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from order_desk.config import Settings
+from order_desk.config import DEMO_PASSWORD, ConfigError, Settings, validate_settings
+from order_desk.db import read_session
+from order_desk.store import sessions as session_store
+
+# ConfigError lives in config.py; connectors and tests import it from here too.
 
 DEMO_USERNAME = "admin"
-DEMO_PASSWORD = "admin"
 CSRF_HEADER = "x-requested-with"
 CSRF_VALUE = "order-desk"
 SESSION_MAX_AGE = 60 * 60 * 12
-
-# Variables that do nothing while the app is in demo mode (see Settings.demo_mode).
-_CONNECTOR_VARIABLES = (
-    "llm_model", "llm_base_url", "priority_base_url", "priority_username", "priority_password",
-    "priority_token", "priority_app_id", "priority_app_key", "smtp_host", "smtp_username",
-    "smtp_password", "smtp_from",
-)  # fmt: skip
-
-
-class ConfigError(Exception):
-    """The configuration is not safe to start with."""
+MIN_SECRET_KEY_LENGTH = 32
+MIN_ADMIN_PASSWORD_LENGTH = 12
 
 
 def resolve_settings(settings: Settings) -> Settings:
     """Fill demo defaults, or refuse unsafe configuration outside demo mode."""
+    validate_settings(settings)
     currency = settings.currency.strip().upper()
     if currency and not (len(currency) == 3 and currency.isascii() and currency.isalpha()):
         raise ConfigError("CURRENCY must be a three-letter ISO 4217 code such as ILS, USD or EUR.")
@@ -51,8 +47,15 @@ def resolve_settings(settings: Settings) -> Settings:
     problems = []
     if not settings.admin_password or settings.admin_password == DEMO_PASSWORD:
         problems.append("ADMIN_PASSWORD must be set and must not be 'admin'")
+    elif len(settings.admin_password) < MIN_ADMIN_PASSWORD_LENGTH:
+        problems.append(f"ADMIN_PASSWORD must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters")
     if not settings.secret_key:
         problems.append("SECRET_KEY must be set")
+    elif len(settings.secret_key) < MIN_SECRET_KEY_LENGTH:
+        problems.append(
+            f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters (for example the "
+            'output of python -c "import secrets; print(secrets.token_urlsafe(32))")'
+        )
     if not settings.erp_provider.strip():
         problems.append(
             "ERP_PROVIDER must be set (for example priority), because the order desk cannot "
@@ -78,14 +81,7 @@ def cookie_secure(settings: Settings) -> bool:
     return not settings.demo_mode
 
 
-def ignored_connector_variables(settings: Settings) -> list[str]:
-    """Connector variables that are set although the app stays in demo mode."""
-    if not settings.demo_mode:
-        return []
-    return [name.upper() for name in _CONNECTOR_VARIABLES if str(getattr(settings, name)).strip()]
-
-
-def _is_loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
     host = host.strip().strip("[]")
     if host.lower() == "localhost":
         return True
@@ -105,94 +101,147 @@ def _publish_host(binding: str) -> str:
     return ""  # a bare port publishes on every interface
 
 
+def serves_default_demo_login(settings: Settings) -> bool:
+    return settings.demo_mode and uses_default_login(settings)
+
+
 def check_bind(settings: Settings, host: str) -> None:
     """Refuse to serve the default demo login to the network.
 
     In Docker the process listens on 0.0.0.0 by design, and Compose passes PUBLISHED_BIND (the
     host side of the port mapping) so the check looks at where the port is really published.
+    `main()` checks the --host it binds. An app started by another server (for example
+    `uvicorn --factory`) is checked against PUBLISHED_BIND here when it is set, and otherwise
+    per request by `DemoLoopbackMiddleware`.
     """
-    if not (settings.demo_mode and uses_default_login(settings)):
+    if not serves_default_demo_login(settings):
         return
     exposed = _publish_host(settings.published_bind) if settings.published_bind.strip() else host
-    if _is_loopback(exposed):
+    if is_loopback(exposed):
         return
     raise ConfigError(
         "Refusing to serve demo mode with the default login (admin / admin) on "
-        f"{exposed or '0.0.0.0'}. Set ADMIN_PASSWORD to your own value, or bind to 127.0.0.1."
+        f"{exposed or '0.0.0.0'}. Set DEMO_MODE=true and ADMIN_PASSWORD to your own value, or "
+        "bind to 127.0.0.1."
     )
 
 
+def _digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode()).digest()
+
+
 def check_credentials(settings: Settings, username: str, password: str) -> bool:
-    """Constant-time comparison of both fields; both are always evaluated."""
-    user_ok = secrets.compare_digest(username.encode(), settings.admin_username.encode())
-    pass_ok = secrets.compare_digest(password.encode(), settings.admin_password.encode())
+    """Constant-time comparison of fixed-length digests, so neither the time nor the length of
+    the comparison depends on the stored values; both fields are always evaluated."""
+    user_ok = hmac.compare_digest(_digest(username), _digest(settings.admin_username))
+    pass_ok = hmac.compare_digest(_digest(password), _digest(settings.admin_password))
     return user_ok and pass_ok
 
 
 class LoginLimiter:
-    """In-memory backoff on failed logins, per client address and username.
+    """Growing delay after failed logins, per client address and user name, and a cap per address.
 
-    `max_failures` failures within `window` seconds lock that key for `lockout` seconds. A
-    second, wider limit on the address alone stops one client trying many user names. State is
-    per process and is lost on restart. Behind a reverse proxy every client shares the proxy's
-    address, so the address-only limit is deliberately generous.
+    The first `free_failures` failures of an address and user name cost nothing. After that,
+    each failure makes the next try wait twice as long as the one before, from `base_delay` up to
+    `max_delay` seconds, so a guesser gets a handful of tries a minute while the real user, once
+    the wait is over, logs in at once (a wait never grows past `max_delay`). Failures are
+    forgotten after `window` seconds without one. A wider cap on the address alone stops one
+    client trying many user names: `address_max_failures` failures lock the address for
+    `address_lockout` seconds.
+
+    Keys hold a digest of the user name, never the name itself, and at most `max_keys` keys are
+    kept: expired ones are pruned regularly, and past the cap the least recently used go first.
+    State is per process. Behind a reverse proxy, set FORWARDED_ALLOW_IPS so each client is
+    counted by its own address rather than the proxy's.
     """
 
     def __init__(
         self,
         clock: Callable[[], float] = time.monotonic,
-        max_failures: int = 5,
+        free_failures: int = 5,
+        base_delay: float = 2.0,
+        max_delay: float = 30.0,
         window: float = 300.0,
-        lockout: float = 60.0,
         address_max_failures: int = 25,
+        address_lockout: float = 60.0,
+        max_keys: int = 10_000,
     ) -> None:
         self.clock = clock
+        self.free_failures = free_failures
+        self.base_delay = base_delay
+        self.max_delay = max_delay
         self.window = window
-        self.lockout = lockout
-        self._limits = {"pair": max_failures, "address": address_max_failures}
-        self._failures: dict[tuple, list[float]] = {}
-        self._locked: dict[tuple, float] = {}
+        self.address_max_failures = address_max_failures
+        self.address_lockout = address_lockout
+        self.max_keys = max_keys
+        # key -> [failures, last failure, blocked until]; ordered by last use.
+        self._state: dict[tuple[str, ...], list[float]] = {}
 
-    def _keys(self, address: str, username: str) -> list[tuple]:
-        return [("pair", address, username.strip().lower()), ("address", address)]
+    @staticmethod
+    def _keys(address: str, username: str) -> list[tuple[str, ...]]:
+        address = address[:64]
+        user = hashlib.sha256(username.strip().lower().encode()).hexdigest()[:32]
+        return [("pair", address, user), ("address", address)]
 
     def retry_after(self, address: str, username: str) -> int:
         """Seconds the client must wait, 0 when it may try."""
         now = self.clock()
         wait = 0.0
         for key in self._keys(address, username):
-            until = self._locked.get(key)
-            if until is not None:
-                if until <= now:
-                    del self._locked[key]
-                else:
-                    wait = max(wait, until - now)
+            state = self._state.get(key)
+            if state is not None and state[2] > now:
+                wait = max(wait, state[2] - now)
         return int(wait) + 1 if wait else 0
 
     def record_failure(self, address: str, username: str) -> None:
         now = self.clock()
-        if len(self._failures) > 10_000:
-            self._failures = {k: v for k, v in self._failures.items() if v[-1] > now - self.window}
+        self._prune(now)
         for key in self._keys(address, username):
-            recent = [t for t in self._failures.get(key, []) if t > now - self.window]
-            recent.append(now)
-            self._failures[key] = recent
-            if len(recent) >= self._limits[key[0]]:
-                self._locked[key] = now + self.lockout
-                self._failures[key] = []
+            state = self._state.pop(key, None)
+            if state is None or now - state[1] > self.window:
+                state = [0, now, 0.0]
+            state[0] += 1
+            state[1] = now
+            if key[0] == "pair" and state[0] >= self.free_failures:
+                extra = state[0] - self.free_failures
+                state[2] = now + min(self.base_delay * 2 ** min(extra, 32), self.max_delay)
+            elif key[0] == "address" and state[0] >= self.address_max_failures:
+                state[2] = now + self.address_lockout
+            self._state[key] = state  # re-inserted last: the most recently used
+        while len(self._state) > self.max_keys:
+            del self._state[next(iter(self._state))]
 
     def record_success(self, address: str, username: str) -> None:
-        self._failures.pop(self._keys(address, username)[0], None)
+        self._state.pop(self._keys(address, username)[0], None)
+
+    def _prune(self, now: float) -> None:
+        """Drop expired keys. Keys are ordered by their last failure, so the expired ones are
+        at the front and this stops at the first live one: cheap enough for every call."""
+        while self._state:
+            key = next(iter(self._state))
+            last, until = self._state[key][1], self._state[key][2]
+            if now - last <= self.window or until > now:
+                break
+            del self._state[key]
+
+    def __len__(self) -> int:
+        return len(self._state)
 
 
 class AuthState:
-    """Per-app session checks: credential-bound token, server-side logout, login backoff."""
+    """Per-app session checks: credential-bound token, logout recorded in the database, login
+    backoff."""
 
-    def __init__(self, settings: Settings, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        session_factory: sessionmaker[Session],
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.settings = settings
+        self.session_factory = session_factory
         self.clock = clock
         self.limiter = LoginLimiter()
-        self._revoked: dict[str, float] = {}
 
     def credential_token(self) -> str:
         """Derived from the username, password and secret: changing any of them ends sessions."""
@@ -208,21 +257,28 @@ class AuthState:
 
     def user(self, session: dict) -> str | None:
         user = session.get("user")
-        if not user or not secrets.compare_digest(
+        if not user or not hmac.compare_digest(
             str(session.get("ct", "")).encode(), self.credential_token().encode()
         ):
             return None
         if self.clock() - float(session.get("iat", 0)) > SESSION_MAX_AGE:
             return None
-        if session.get("sid") in self._revoked:
+        sid = str(session.get("sid", ""))
+        if not sid:
             return None
+        # A read session: checking every request must not take SQLite's write lock.
+        with read_session(self.session_factory) as db:
+            if session_store.is_revoked(db, sid):
+                return None
         return str(user)
 
     def end(self, session: dict) -> None:
-        now = self.clock()
-        self._revoked = {k: t for k, t in self._revoked.items() if t > now}
-        if session.get("sid"):
-            self._revoked[session["sid"]] = now + SESSION_MAX_AGE
+        sid = session.get("sid")
+        if sid:
+            now = self.clock()
+            expires = float(session.get("iat", now)) + SESSION_MAX_AGE
+            with self.session_factory() as db:
+                session_store.revoke(db, str(sid), max(expires, now), now)
         session.clear()
 
 
@@ -238,18 +294,26 @@ def require_user(request: Request) -> str:
     return user
 
 
+def _origin(url: str) -> tuple[str, str]:
+    parts = urlsplit(url.strip())
+    return parts.scheme.lower(), parts.netloc.lower()
+
+
 class CsrfMiddleware:
     """Unsafe methods need the custom header and, if the browser says so, a same-origin source.
 
     A custom header cannot be sent cross-origin without a CORS preflight, which this app never
-    approves. `Origin` and `Sec-Fetch-Site` are checked as a second layer. Webhooks are exempt:
-    they are authenticated by signature, not by cookie.
+    approves. `Origin` and `Sec-Fetch-Site` are checked as a second layer: `Origin` is compared
+    with PUBLIC_ORIGIN when it is set, otherwise with the Host header (so a reverse proxy must
+    then forward the original Host). Webhooks are exempt: they are authenticated by signature,
+    not by cookie.
     """
 
     SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, public_origin: str = "") -> None:
         self.app = app
+        self.public_origin = _origin(public_origin) if public_origin.strip() else None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] in self.SAFE_METHODS:
@@ -266,14 +330,18 @@ class CsrfMiddleware:
             return
         await self.app(scope, receive, send)
 
-    @staticmethod
-    def _problem(headers: dict[str, str]) -> str | None:
+    def _problem(self, headers: dict[str, str]) -> str | None:
         if headers.get(CSRF_HEADER) != CSRF_VALUE:
             return "Missing X-Requested-With header"
         site = headers.get("sec-fetch-site")
         if site is not None and site != "same-origin":
             return "Cross-site request refused"
         origin = headers.get("origin")
-        if origin is not None and urlsplit(origin).netloc != headers.get("host", ""):
+        if origin is None:
+            return None
+        if self.public_origin is not None:
+            if _origin(origin) != self.public_origin:
+                return "Cross-origin request refused"
+        elif urlsplit(origin).netloc.lower() != headers.get("host", "").lower():
             return "Cross-origin request refused"
         return None

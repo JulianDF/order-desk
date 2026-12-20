@@ -1,17 +1,21 @@
 """The AI draft: ask the extractor for lines, then read stock and prices from the ERP.
 
-The model only proposes. A field counts as confirmed only when the model marked it certain,
-and no line is ever reviewed or approved by the model. Prices and stock come from the ERP.
+The model only proposes. A field counts as confirmed only when the model marked it certain
+(and the checks in `extraction.core.parse_draft` did not overrule it), and no line is ever
+reviewed or approved by the model. Prices and stock come from the ERP.
 """
 
 import logging
+import re
 import string
+from collections.abc import Iterable
 from dataclasses import replace
 
-from sqlalchemy import func, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from order_desk import rules
+from order_desk.actor import SYSTEM, acting_as
 from order_desk.domain import Line, Order, Product
 from order_desk.extraction.base import (
     CatalogEntry,
@@ -20,17 +24,29 @@ from order_desk.extraction.base import (
     ExtractionInput,
     ThreadMessage,
 )
-from order_desk.extraction.core import narrow_catalog
+from order_desk.extraction.core import (
+    MAX_CLARIFICATION,
+    MAX_REASON,
+    clean_text,
+    narrow_catalog,
+    safe_error,
+)
+from order_desk.rules.references import find_references, mentions, reference_key
 from order_desk.service import erp_sync
 from order_desk.service.context import LOCKED_STATUSES, claim_live, get_row, load
 from order_desk.service.deps import Deps
+from order_desk.service.intake import policy, recognise, sender_key
 from order_desk.store import repo
 from order_desk.store.mapping import write_order
-from order_desk.store.tables import MessageRow, ProductRow, RequestRow
+from order_desk.store.tables import LineRow, MessageRow, ProductRow, RequestRow
 
 log = logging.getLogger(__name__)
 
 NO_MODEL = "No model is configured. Add the order lines by hand."
+# The most SKUs from a customer's earlier orders kept in the catalog shown to the model.
+HISTORY_SKUS = 100
+# At most this many quoted references are looked up for one request.
+MAX_LOOKUP_REFERENCES = 50
 # Fields whose change means the clerk must look at the line again.
 _COMPARED = ("sku", "qty", "unit", "sku_confirmed", "unit_confirmed", "qty_confirmed", "for_line")
 
@@ -58,12 +74,14 @@ def lines_from_draft(draft: Draft, catalog: dict[str, Product] | None = None) ->
                 sku=d.sku,
                 qty=d.qty,
                 unit=d.unit,
-                sku_confirmed=bool(d.sku and d.sku_certain),
+                # Several candidates mean the product was a choice, whatever the extractor
+                # says about certainty.
+                sku_confirmed=bool(d.sku and d.sku_certain and len(d.candidates) <= 1),
                 unit_confirmed=bool(d.unit and d.unit_certain),
                 qty_confirmed=bool(d.qty is not None and d.qty_certain),
                 reviewed=False,
                 source=d.source,
-                reason=d.reason,
+                reason=clean_text(d.reason, MAX_REASON),
                 candidates=tuple(d.candidates),
                 for_line=ids[d.for_line] if d.for_line is not None else None,
             )
@@ -74,31 +92,26 @@ def lines_from_draft(draft: Draft, catalog: dict[str, Product] | None = None) ->
 
 
 def _propose_accessory_quantities(lines: list[Line], catalog: dict[str, Product]) -> None:
-    """An accessory line without a quantity ("matching lids" for two cartons of cups) gets its
-    parent line's quantity and unit as an unconfirmed quantity, so the clerk confirms it with
-    one click. The unit counts as confirmed when the parent's unit is. A fixed rule, not the
-    model: it applies only when the customer stated no quantity, the parent has one, and the
-    parent's unit exists on both products."""
+    """An accessory line without a quantity ("matching lids" for two cartons of cups) gets a
+    proposed quantity: the parent line's pieces, converted to the accessory's selling unit and
+    rounded up to whole units (`rules.accessory_quantity`). The unit is the one the customer
+    named for the accessory, otherwise the parent's unit. A fixed rule, not the model. The
+    quantity, and a unit the rule chose, stay unconfirmed until the clerk confirms them."""
     by_id = {x.id: x for x in lines}
     for line in lines:
         parent = by_id.get(line.for_line or "")
-        if (
-            parent is None
-            or line.qty is not None
-            or parent.qty is None
-            or not parent.unit
-            or not line.sku
-            or not parent.sku
-        ):
+        if parent is None or line.qty is not None or not line.sku or not parent.sku:
             continue
         mine, theirs = catalog.get(line.sku), catalog.get(parent.sku)
-        if mine is None or theirs is None or parent.unit not in mine.units:
+        if mine is None or theirs is None:
             continue
-        if parent.unit not in theirs.units or line.unit not in (None, parent.unit):
+        proposal = rules.accessory_quantity(theirs, parent.qty, parent.unit, mine, line.unit)
+        if proposal is None:
             continue
+        qty, unit = proposal
         if line.unit is None:
-            line.unit, line.unit_confirmed = parent.unit, parent.unit_confirmed
-        line.qty, line.qty_confirmed = parent.qty, False
+            line.unit, line.unit_confirmed = unit, False
+        line.qty, line.qty_confirmed = qty, False
 
 
 def _source_key(text: str) -> str:
@@ -215,13 +228,47 @@ def _free_id(lines: list[Line]) -> str:
     return line_id(index)
 
 
-def _thread(session: Session, request_id: str) -> list[ThreadMessage]:
+def _thread(session: Session, row: RequestRow, country_code: str = "") -> list[ThreadMessage]:
+    """The request's messages, oldest first. An inbound message from an address that is not
+    the request's own sender and not a known contact of its customer is marked
+    `sender_differs`, so the model takes no order changes from it."""
     rows = session.scalars(
         select(MessageRow)
-        .where(MessageRow.request_id == request_id, MessageRow.status != "failed")
+        .where(MessageRow.request_id == row.id, MessageRow.status != "failed")
         .order_by(MessageRow.at, MessageRow.pk)
     )
-    return [ThreadMessage(m.direction, m.text, m.channel, m.subject) for m in rows]
+    differs: dict[str, bool] = {}
+    out = []
+    for m in rows:
+        other = False
+        if m.direction == "in" and m.address:
+            key = sender_key(m.address)
+            if key != row.sender_key:
+                if key not in differs:
+                    customer = recognise(session, m.address, country_code)
+                    differs[key] = not (row.customer_id and customer == row.customer_id)
+                other = differs[key]
+        out.append(ThreadMessage(m.direction, m.text, m.channel, m.subject, m.address, other))
+    return out
+
+
+def _history_skus(session: Session, row: RequestRow) -> set[str]:
+    """SKUs on this request and, for a known customer, on the customer's recent requests:
+    always shown to the model, whatever the catalog narrowing picks."""
+    skus = {x.sku for x in row.lines if x.sku}
+    if row.customer_id:
+        recent = session.scalars(
+            select(LineRow.sku)
+            .join(RequestRow, LineRow.request_id == RequestRow.id)
+            .where(RequestRow.customer_id == row.customer_id, LineRow.sku.is_not(None))
+            .order_by(RequestRow.received_at.desc())
+            .limit(HISTORY_SKUS * 5)
+        )
+        for sku in recent:
+            if len(skus) >= HISTORY_SKUS:
+                break
+            skus.add(sku)
+    return skus
 
 
 def _catalog_entries(session: Session) -> list[CatalogEntry]:
@@ -229,31 +276,75 @@ def _catalog_entries(session: Session) -> list[CatalogEntry]:
     return [CatalogEntry(r.sku, r.name, r.category, dict(r.units), tuple(r.fits)) for r in rows]
 
 
-def detect_duplicate(session: Session, row: RequestRow, references: list[str]) -> str | None:
-    """The fixed duplicate rule (docs/design.md): a quoted reference equals the id of another
-    request of the same customer (or where either sender is not identified yet, for the
-    clerk to decide), or the same customer quoted the same reference on another request.
-    References and ids are compared without regard to case."""
-    refs = {r.strip().upper() for r in references if r.strip()}
-    if not refs or row.duplicate_of or row.duplicate_resolved:
-        return None
-    others = session.scalars(
+def quoted_references(
+    references: Iterable[str], texts: Iterable[str], prefixes: Iterable[str], own_id: str
+) -> list[str]:
+    """The references of a request: what the extractor listed plus what the fixed scan
+    finds in the customer's messages, once each by key, without the request's own id."""
+    prefixes = list(prefixes)
+    found = [*references, *(r for t in texts for r in find_references(t, prefixes))]
+    own = reference_key(own_id)
+    out, seen = [], {own, ""}
+    for ref in found:
+        key = reference_key(ref)
+        if key not in seen:
+            seen.add(key)
+            out.append(ref)
+    return out
+
+
+def _requests_with_ids(session: Session, keys: set[str]) -> list[RequestRow]:
+    """Requests whose id has one of these keys. Ids end in a number, so candidates are found
+    by that number and then compared on the whole key."""
+    numbers = {m.group() for k in keys if (m := re.search(r"[0-9]+$", k))}
+    if not numbers:
+        return []
+    numbers = set(sorted(numbers)[:MAX_LOOKUP_REFERENCES])
+    rows = session.scalars(
         select(RequestRow)
-        .where(func.upper(RequestRow.id).in_(refs), RequestRow.id != row.id)
+        .where(or_(*(RequestRow.id.like(f"%{n}") for n in numbers)))
         .order_by(RequestRow.id)
-    ).all()
-    for other in others:
+    )
+    return [r for r in rows if reference_key(r.id) in keys]
+
+
+def detect_duplicate(
+    session: Session,
+    row: RequestRow,
+    references: Iterable[str],
+    texts: Iterable[str] = (),
+    prefixes: Iterable[str] = (),
+) -> str | None:
+    """The fixed duplicate rule (docs/design.md, "Duplicates").
+
+    The references are the extractor's list plus a fixed scan of the customer's messages
+    (`texts`) for request ids (`prefixes`) and written references, compared on a key of
+    upper-case letters and digits. The request is flagged when a reference is the id of
+    another request of the same customer (or where either sender is not identified yet, for
+    the clerk to decide); when the same customer quotes the ERP order number of another of
+    its requests; or when the same customer quoted the same reference on another request."""
+    if row.duplicate_of or row.duplicate_resolved:
+        return None
+    texts = list(texts)
+    keys = {reference_key(r) for r in quoted_references(references, texts, prefixes, row.id)}
+    for other in _requests_with_ids(session, keys):
+        if other.id == row.id:
+            continue
         if not row.customer_id or not other.customer_id or other.customer_id == row.customer_id:
             return other.id
-    if row.customer_id:
-        stmt = (
-            select(RequestRow)
-            .where(RequestRow.customer_id == row.customer_id, RequestRow.id != row.id)
-            .order_by(RequestRow.received_at)
-        )
-        for other in session.scalars(stmt):
-            if refs & {r.strip().upper() for r in other.quoted_references or ()}:
-                return other.id
+    if not row.customer_id:
+        return None
+    stmt = (
+        select(RequestRow)
+        .where(RequestRow.customer_id == row.customer_id, RequestRow.id != row.id)
+        .order_by(RequestRow.received_at)
+    )
+    for other in session.scalars(stmt):
+        number = other.erp_order_number
+        if number and (reference_key(number) in keys or any(mentions(t, number) for t in texts)):
+            return other.id
+        if keys & {reference_key(r) for r in other.quoted_references or ()}:
+            return other.id
     return None
 
 
@@ -262,9 +353,15 @@ def draft(deps: Deps, request_id: str) -> None:
     with deps.session() as session:
         row = get_row(session, request_id)
         if row.status in LOCKED_STATUSES:
+            # Handed off or linked meanwhile: there is nothing left to draft. A terminal
+            # state, so the view stops waiting and the startup sweep does not queue it again.
+            if row.drafting == "pending":
+                row.drafting = "skipped"
+                session.commit()
             return
         customer = repo.customer(session, row.customer_id)
-        thread = _thread(session, request_id)
+        thread = _thread(session, row, policy(deps).phone_country_code)
+        history = _history_skus(session, row)
         entries = _catalog_entries(session)
     if not entries:
         erp_sync.sync_catalog(deps)
@@ -276,26 +373,41 @@ def draft(deps: Deps, request_id: str) -> None:
     data = ExtractionInput(
         request_id=request_id,
         messages=thread,
-        catalog=narrow_catalog(thread, entries),
+        catalog=narrow_catalog(thread, entries, always=history),
         customer_name=customer.name if customer else "",
     )
     try:
         result = deps.extractor.draft(data)
     except ExtractionError as exc:
         _record_failure(
-            deps, request_id, "failed", f"AI draft failed: {exc}. Re-run it or add lines by hand."
+            deps,
+            request_id,
+            "failed",
+            f"AI draft failed: {safe_error(exc)}. Re-run it or add lines by hand.",
         )
         return
     _apply_draft(deps, request_id, result)
 
 
 def draft_in_background(deps: Deps, request_id: str) -> None:
-    """Used by the runner: never lets an error escape the worker thread unrecorded."""
-    try:
-        draft(deps, request_id)
-    except Exception as exc:
-        log.exception("drafting %s failed", request_id)
-        _record_failure(deps, request_id, "failed", f"AI draft failed: {exc}")
+    """Used by the runner: never lets an error escape the worker thread unrecorded.
+
+    The draft is the system's work even when a clerk asked for it, so its events say so."""
+    with acting_as(SYSTEM):
+        try:
+            draft(deps, request_id)
+        except Exception as exc:
+            log.exception("drafting %s failed", request_id)
+            _record_failure(deps, request_id, "failed", f"AI draft failed: {safe_error(exc)}")
+
+
+def _inbound_texts(session: Session, request_id: str) -> list[str]:
+    rows = session.scalars(
+        select(MessageRow)
+        .where(MessageRow.request_id == request_id, MessageRow.direction == "in")
+        .order_by(MessageRow.at, MessageRow.pk)
+    )
+    return [f"{m.subject}\n{m.text}" if m.subject else m.text for m in rows]
 
 
 def _record_failure(deps: Deps, request_id: str, state: str, label: str) -> None:
@@ -331,14 +443,18 @@ def _apply_draft(deps: Deps, request_id: str, result: Draft) -> None:
             ),
         )
         row.drafting = "drafted"
-        row.subject = row.subject or result.subject[:300]
-        row.suggested_clarification = result.clarification
-        row.quoted_references = list(result.references)
+        row.subject = row.subject or clean_text(result.subject, 300)
+        row.suggested_clarification = clean_text(
+            result.clarification, MAX_CLARIFICATION, newlines=True
+        )
+        texts = _inbound_texts(session, row.id)
+        prefixes = [deps.request_prefix]
+        row.quoted_references = quoted_references(result.references, texts, prefixes, row.id)
         verb = "AI draft updated from the thread" if redraft else "AI draft created"
         repo.add_event(session, now, f"{verb} · {len(ctx.order.lines)} lines", request_id)
         if redraft and changed:
             repo.add_event(session, now, "Changed lines need review again", request_id)
-        duplicate = detect_duplicate(session, row, result.references)
+        duplicate = detect_duplicate(session, row, result.references, texts, prefixes)
         if duplicate:
             ctx.order.duplicate_of = duplicate
             repo.add_event(session, now, f"Possible duplicate of {duplicate}", request_id)

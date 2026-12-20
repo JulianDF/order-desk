@@ -28,6 +28,9 @@ ALLOWED_ATTRIBUTES = frozenset({
     "aria-hidden", "spreadMethod",
 })  # fmt: skip
 
+MAX_DEPTH = 64
+MAX_ELEMENTS = 5000
+
 _UNSAFE_VALUE = re.compile(r"expression|@import|javascript:|vbscript:|data:|behaviou?r", re.I)
 _URL_FUNC = re.compile(r"url\(\s*(['\"]?)([^)]*)\)", re.I)
 
@@ -45,6 +48,8 @@ def _url_refs_ok(value: str) -> bool:
 
 
 def _value_ok(value: str) -> bool:
+    if "\\" in value:  # CSS escapes could spell out url( or javascript: past the checks below
+        return False
     return not _UNSAFE_VALUE.search(value) and _url_refs_ok(value)
 
 
@@ -57,7 +62,16 @@ def _local(tag: object) -> tuple[str, str] | None:
     return "", tag
 
 
-def _clean(src: ET.Element, dst: ET.Element) -> None:
+def _clean(
+    src: ET.Element, dst: ET.Element, depth: int = 0, budget: list[int] | None = None
+) -> None:
+    if budget is None:
+        budget = [MAX_ELEMENTS]
+    if depth > MAX_DEPTH:
+        raise SvgRejected("SVG is nested too deeply")
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise SvgRejected("SVG has too many elements")
     for name, value in src.attrib.items():
         if name.startswith("{"):
             ns, _, local = name[1:].partition("}")
@@ -82,7 +96,7 @@ def _clean(src: ET.Element, dst: ET.Element) -> None:
         info = _local(child.tag)
         if info is None or info[0] != SVG_NS or info[1] not in ALLOWED_ELEMENTS:
             continue  # drops the element and everything inside it
-        _clean(child, ET.SubElement(dst, child.tag))
+        _clean(child, ET.SubElement(dst, child.tag), depth + 1, budget)
         if info[1] in TEXT_ELEMENTS and child.tail and child.tail.strip():
             sub = list(dst)[-1]
             sub.tail = child.tail

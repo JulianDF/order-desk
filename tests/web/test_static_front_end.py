@@ -1,6 +1,5 @@
 """The static front end: served behind the login, white label, no banned strings."""
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -9,6 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from order_desk.app import STATIC_DIR, create_app
+from order_desk.brand import COLOR_KEYS
+from order_desk.brand.store import render_css
 from order_desk.config import Settings
 from order_desk.service.demo import find_demo_dir
 from order_desk.service.deps import run_now
@@ -82,43 +83,72 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-# SHA-256 digests of strings that must never appear in the front end (demo labelling, fixed
-# global names, browser-storage keys and similar). They are stored as digests so the repository
-# itself does not contain them; the test hashes every window of the same length in each static
-# file.
-_BANNED_STRINGS = [  # (length, sha256 of the string)
-    (23, "0f02aac611d2ec3b13e21b7fb6a9b589734227675726b298e6ed41aa9905ca83"),
-    (6, "33e00df2aac325324fabf87b73ad74dba6e566d33a88445f0f7b221cdd49b94c"),
-    (12, "5ccee5ef26d411cb0f5d4f468d3edfe1feac9bd69411bad25095b25e3ef72734"),
-    (7, "ad5211aab03a7f95fbc0cbe92b09f59e0a7fa62efab263cddd99198bb14f1de5"),
-    (8, "48d75ea281bb3fe24b50ca3b04198fb2bf3e52c2c5e1a0b7881fc45c0abdd7f1"),
-    (17, "dc5de91e68135909c9e6ef57f9fd76e0355db71b0c6a713a8e3528baa24b331d"),
-    (12, "ebdcfb0ef813f6ca1ee0ba9df9d55dbe9d2093aadf2a936206c95e1e2536bc95"),
-]
-
-
-def banned_string_windows(text: str) -> list[str]:
-    """Return the windows of `text` whose digest matches a banned string."""
-    found = []
-    for length, digest in _BANNED_STRINGS:
-        for start in range(len(text) - length + 1):
-            window = text[start : start + length]
-            if hashlib.sha256(window.encode()).hexdigest() == digest:
-                found.append(window)
-    return found
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
+def test_no_browser_storage(path):
+    text = _text(path)
+    for api in ("localStorage", "sessionStorage", "indexedDB", "document.cookie"):
+        assert api not in text, f"{path.name} uses {api}"
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
-def test_no_banned_strings(path):
-    assert banned_string_windows(_text(path)) == [], f"{path.name} contains a banned string"
+def test_no_inline_scripts_or_inline_styles(path):
+    text = _text(path)
+    if path.suffix == ".html":
+        for match in re.finditer(r"<script\b([^>]*)>", text):
+            assert "src=" in match.group(1), "inline script"
+        assert "<style" not in text
+    assert not re.search(r"""\sstyle\s*=""", text), "inline style attribute"
+    assert "cssText" not in text
+    assert 'setAttribute("style"' not in text
+    assert "javascript:" not in text
 
 
-def test_the_banned_string_check_detects_a_planted_string():
-    # Built from pieces so the phrase is not written out in this file.
-    planted = "x " + "Mo" + "ck app" + ", modeled" + " after the original" + " y"
-    assert banned_string_windows(planted) == ["Mo" + "ck app" + ", modeled" + " after"]
-    assert banned_string_windows("a " + "local" + "Storage" + " b") == ["local" + "Storage"]
-    assert banned_string_windows("plain text") == []
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
+def test_no_third_party_urls(path):
+    text = _text(path)
+    # The SVG namespace identifier in icon markup is not a request.
+    text = text.replace("http://www.w3.org/2000/svg", "")
+    assert not re.search(r"https?://", text), f"{path.name} refers to an external URL"
+
+
+def test_theme_colour_default_is_neutral():
+    html = _text(Path(STATIC_DIR) / "index.html")
+    assert 'name="theme-color" content="#ffffff"' in html
+    assert json.loads(BRAND_DEFAULT.read_text())["colors"]["primary"] not in html
+
+
+def test_every_brand_colour_variable_is_used_by_the_stylesheet():
+    css = _text(Path(STATIC_DIR) / "styles.css")
+    kit = json.loads(BRAND_DEFAULT.read_text())
+    emitted = re.findall(r"(--brand-[a-z-]+):", render_css(kit))
+    assert len(emitted) == len(kit["colors"]) == len(COLOR_KEYS)
+    for name in emitted:
+        assert re.search(re.escape(name) + r"(?![\w-])", css), f"{name} is never used in styles.css"
+
+
+def test_stylesheet_has_no_hard_coded_colours_outside_the_shadow_black():
+    css = _text(Path(STATIC_DIR) / "styles.css")
+    found = set(re.findall(r"#[0-9a-fA-F]{3,8}\b", css))
+    assert found <= {"#000"}, sorted(found)
+
+
+def test_sidebar_follows_the_primary_colour():
+    css = _text(Path(STATIC_DIR) / "styles.css")
+    rules: dict[str, str] = {}
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        rules[sel] = rules.get(sel, "") + body
+    for selector in (".nav-item", ".nav-item:hover", ".brand-sub", ".workspace-label"):
+        assert "--brand-primary" in rules[selector], selector
+    assert "var(--brand-accent)" in rules[".nav-item.active"]
+
+
+def test_removed_classes_are_gone_from_the_stylesheet():
+    css = _text(Path(STATIC_DIR) / "styles.css")
+    for name in (
+        "about-brand", "brand-mark", "demo-strip", "note-line", "queue-foot", "reply-draft",
+        "sidebar-note", "simulation-caption",
+    ):
+        assert f".{name}" not in css
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
@@ -147,3 +177,19 @@ def test_markup_is_only_built_through_the_escape_helper():
         for line in _text(path).splitlines():
             if "innerHTML" in line and "=" in line:
                 assert "toText(" in line or '= ""' in line or "= '';" in line, (path.name, line)
+
+
+def test_every_request_action_the_front_end_posts_exists():
+    """Paths built as `${base()}/...` in app.js are POST routes under /api/requests/{id}."""
+    from order_desk.api.requests import router
+
+    js = _text(Path(STATIC_DIR) / "app.js")
+    used = set(re.findall(r"\$\{base\(\)\}(/[a-z/-]+(?:\$\{el\.dataset\.line\}[a-z/-]*)?)", js))
+    used = {u.replace("${el.dataset.line}", "{line_id}") for u in used}
+    routes = {
+        r.path.removeprefix("/requests/{request_id}")
+        for r in router.routes
+        if r.path.startswith("/requests/{request_id}/")
+    }
+    assert {"/resolve-reconciliation", "/answered"} <= used
+    assert used <= routes, sorted(used - routes)

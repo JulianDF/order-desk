@@ -2,10 +2,12 @@
 
 import logging
 from dataclasses import dataclass
-from email.utils import parseaddr
+from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from order_desk.connectors._limits import single_address
 from order_desk.connectors.base import ChannelConnector, ChannelError
 from order_desk.service.context import get_row
 from order_desk.service.deps import Blocked, Deps
@@ -13,6 +15,14 @@ from order_desk.store import repo
 from order_desk.store.tables import MessageRow, RequestRow
 
 log = logging.getLogger(__name__)
+
+# Start of the error recorded for a send whose outcome is unknown: the provider may have
+# accepted it before the connection failed, so a retry may deliver it a second time.
+OUTCOME_UNKNOWN = "Outcome unknown, it may already have been delivered: "
+
+# WhatsApp allows free-form text only within 24 hours of the customer's last message. A
+# few minutes are kept in hand for the time the send itself takes.
+WHATSAPP_WINDOW = timedelta(hours=24) - timedelta(minutes=5)
 
 
 @dataclass
@@ -24,8 +34,8 @@ class Target:
 
 
 def email_address(sender: str) -> str:
-    address = parseaddr(sender)[1]
-    return address if "@" in address else ""
+    """The one email address in `sender`; "" when there is none or more than one."""
+    return single_address(sender)
 
 
 def reply_target(session: Session, deps: Deps, row: RequestRow) -> Target:
@@ -40,7 +50,11 @@ def reply_target(session: Session, deps: Deps, row: RequestRow) -> Target:
             raise Blocked("The website form gave no email address to reply to.")
         channel, thread = "email", ""
     elif row.channel == "email":
-        channel, recipient, thread = "email", email_address(row.sender) or row.sender, row.thread
+        # Never the raw header: with several addresses in it the reply would go to all.
+        recipient = email_address(row.sender)
+        if not recipient:
+            raise Blocked("The sender's address is not exactly one email address to reply to.")
+        channel, thread = "email", row.thread
     else:
         channel, recipient, thread = row.channel, row.sender, row.thread
     connector = deps.channels.get(channel)
@@ -66,10 +80,17 @@ def deliver(target: Target, text: str) -> tuple[str | None, str]:
     Called outside any database transaction. Any exception counts as a failed send, not
     only ChannelError: a send must never break the use case that records its outcome.
     """
+    return _attempt(target, lambda: target.connector.send(target.recipient, text, target.thread))
+
+
+def _attempt(target: Target, send) -> tuple[str | None, str]:
     try:
-        return target.connector.send(target.recipient, text, target.thread), ""
+        return send(), ""
     except ChannelError as exc:
-        return None, str(exc) or exc.__class__.__name__
+        error = str(exc) or exc.__class__.__name__
+        if getattr(exc, "delivery_unknown", False):
+            return None, OUTCOME_UNKNOWN + error
+        return None, error
     except Exception as exc:
         log.exception("sending on %s failed unexpectedly", target.channel)
         return None, f"Unexpected error while sending: {exc or exc.__class__.__name__}"
@@ -107,6 +128,57 @@ def confirmation_text(row: RequestRow) -> str:
     return f"Thank you. Your order is confirmed. Order number: {row.erp_order_number}."
 
 
+def outcome_unknown(error: str) -> bool:
+    return error.startswith(OUTCOME_UNKNOWN)
+
+
+def _last_inbound(session: Session, row: RequestRow, channel: str) -> datetime | None:
+    return session.scalar(
+        select(func.max(MessageRow.at)).where(
+            MessageRow.request_id == row.id,
+            MessageRow.direction == "in",
+            MessageRow.channel == channel,
+        )
+    )
+
+
+def confirmation_outcome_unknown(session: Session, row: RequestRow) -> bool:
+    """Whether an earlier confirmation send of this request ended with an unknown outcome."""
+    errors = session.scalars(
+        select(MessageRow.error).where(
+            MessageRow.request_id == row.id,
+            MessageRow.direction == "out",
+            MessageRow.kind == "confirmation",
+        )
+    )
+    return any(outcome_unknown(e or "") for e in errors)
+
+
+def _confirmation_send(session: Session, deps: Deps, row: RequestRow, target: Target):
+    """How to send the confirmation: free-form text, or WhatsApp's template message when the
+    customer's last message is older than WhatsApp's 24-hour window. Raises Blocked when the
+    window has closed and no template is configured."""
+    text = confirmation_text(row)
+    if target.channel == "whatsapp":
+        last = _last_inbound(session, row, "whatsapp")
+        if last is not None and deps.clock() - _aware(last) > WHATSAPP_WINDOW:
+            send_template = getattr(target.connector, "send_order_number", None)
+            if send_template is None or not getattr(target.connector, "confirmation_template", ""):
+                raise Blocked(
+                    "The customer's last WhatsApp message is more than 24 hours old, so "
+                    "WhatsApp accepts only an approved template message. Set "
+                    "WHATSAPP_CONFIRMATION_TEMPLATE, or give the customer the order number "
+                    "another way."
+                )
+            number = row.erp_order_number or ""
+            return text, lambda: send_template(target.recipient, number)
+    return text, lambda: target.connector.send(target.recipient, text, target.thread)
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 def send_confirmation(deps: Deps, request_id: str) -> None:
     """Send the ERP order number to the customer. A failure is recorded and never touches the
     order; the clerk can retry the confirmation on its own. The send happens outside any
@@ -119,13 +191,22 @@ def send_confirmation(deps: Deps, request_id: str) -> None:
             raise Blocked("The confirmation was already sent.")
         try:
             target = reply_target(session, deps, row)
+            text, send = _confirmation_send(session, deps, row, target)
         except Blocked as exc:
             row.confirmation = "failed"
             repo.add_event(session, deps.clock(), f"Confirmation not sent: {exc}", row.id)
             session.commit()
             return
-        text = confirmation_text(row)
-    external_id, error = deliver(target, text)
+        if confirmation_outcome_unknown(session, row):
+            repo.add_event(
+                session,
+                deps.clock(),
+                "Sending the confirmation again although an earlier attempt may already have "
+                "reached the customer",
+                row.id,
+            )
+            session.commit()
+    external_id, error = _attempt(target, send)
     with deps.session() as session:
         row = get_row(session, request_id, lock=True)
         record(session, deps, row, target, text, "confirmation", external_id, error)
@@ -137,6 +218,16 @@ def send_confirmation(deps: Deps, request_id: str) -> None:
                 session,
                 now,
                 f"Order number {row.erp_order_number} sent to the customer ({label})",
+                row.id,
+            )
+        elif outcome_unknown(error):
+            row.confirmation = "failed"
+            repo.add_event(
+                session,
+                now,
+                "The confirmation may already have been delivered: the channel did not answer "
+                "clearly. Check with the customer before retrying, or the order number may "
+                f"arrive twice. ({error.removeprefix(OUTCOME_UNKNOWN)})",
                 row.id,
             )
         else:

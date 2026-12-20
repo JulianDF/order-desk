@@ -155,3 +155,91 @@ def test_catalog_customers_activity(client):
     assert len(client.get("/api/customers").json()) == 10
     activity = client.get("/api/activity").json()
     assert activity[0]["label"] == "Order desk ready."
+
+
+def _put_in_reconcile(
+    client, rid, reason="ERP order SO-9 holds 1 x BOX-750, but 2 x BOX-750 was sent"
+):
+    from order_desk.store.tables import RequestRow
+
+    deps = client.app.state.deps
+    with deps.session() as s:
+        row = s.get(RequestRow, rid)
+        row.reference = row.reference or f"{rid}-abc123"
+        row.status = "reconcile"
+        row.reconcile = reason
+        s.commit()
+
+
+def test_new_detail_fields_have_their_defaults(client):
+    d = client.get("/api/requests/K-1041").json()
+    assert d["reconcile"] is None and d["create_unresolved"] is False
+    assert d["confirmation_uncertain"] is False
+    assert d["handoff_label"] == "Create ERP order"
+    assert all(isinstance(x["reason_is_ai"], bool) for x in d["lines"])
+    assert all(isinstance(x["individual_review"], bool) for x in d["lines"])
+
+
+def test_reconcile_offers_only_its_resolution(client):
+    _put_in_reconcile(client, "K-1041")
+    d = client.get("/api/requests/K-1041").json()
+    assert d["actions"] == ["resolve_reconciliation"]
+    assert d["badge"] == {"text": "Check ERP order", "tone": "red"}
+    assert "SO-9" in d["reconcile"]
+    assert client.post("/api/requests/K-1041/approve").status_code == 409
+
+
+def test_resolve_reconciliation_with_the_erp_order(client):
+    _put_in_reconcile(client, "K-1041")
+    r = client.post(
+        "/api/requests/K-1041/resolve-reconciliation", json={"erp_order_number": "SO-9"}
+    )
+    d = r.json()
+    assert r.status_code == 200 and d["status"] == "submitted" and d["erp_order_number"] == "SO-9"
+    assert d["reconcile"] is None and "retry_confirmation" in d["actions"]
+    again = client.post(
+        "/api/requests/K-1041/resolve-reconciliation", json={"erp_order_number": "SO-9"}
+    )
+    assert again.status_code == 409
+
+
+def test_resolve_reconciliation_without_an_order_reopens(client):
+    _put_in_reconcile(client, "K-1041")
+    before = client.get("/api/requests/K-1041").json()["reference"]
+    d = client.post(
+        "/api/requests/K-1041/resolve-reconciliation", json={"erp_order_number": None}
+    ).json()
+    assert d["status"] == "open" and d["erp_order_number"] is None and d["approved"] is False
+    assert d["reference"] != before and "resolve_reconciliation" not in d["actions"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"erp_order_number": ""},
+        {"erp_order_number": "x" * 65},
+        {"erp_order_number": "SO-9", "x": 1},
+    ],
+)
+def test_resolve_reconciliation_validates_its_body(client, body):
+    _put_in_reconcile(client, "K-1041")
+    r = client.post("/api/requests/K-1041/resolve-reconciliation", json=body)
+    assert r.status_code == 422
+
+
+def test_mark_answered_ends_the_wait(client):
+    d = client.post("/api/requests/K-1036/clarification").json()
+    assert d["status"] == "waiting" and "mark_answered" in d["actions"]
+    d = client.post("/api/requests/K-1036/answered", json={"note": "Called: three cartons"}).json()
+    assert d["status"] == "open" and d["awaiting_reply"] is False
+    assert "mark_answered" not in d["actions"]
+    assert any("Called: three cartons" in e["label"] for e in d["events"])
+    r = client.post("/api/requests/K-1036/answered", json={"note": "again"})
+    assert r.status_code == 409
+
+
+@pytest.mark.parametrize("body", [{}, {"note": ""}, {"note": "x" * 301}, {"note": "ok", "x": 1}])
+def test_mark_answered_validates_its_body(client, body):
+    client.post("/api/requests/K-1036/clarification")
+    assert client.post("/api/requests/K-1036/answered", json=body).status_code == 422

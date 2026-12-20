@@ -128,6 +128,6 @@ export function pill(badge, status) {
   const tone = badge.tone || "neutral";
   let mark = "";
   if (status === "submitted") mark = icon("check");
-  else if (status === "open" && tone === "amber") mark = icon("alert");
+  else if ((status === "open" && tone === "amber") || tone === "red") mark = icon("alert");
   return h`<span class="pill ${tone}">${mark}${mark ? " " : ""}${badge.text}</span>`;
 }

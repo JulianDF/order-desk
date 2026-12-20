@@ -91,6 +91,10 @@ class InboundMessage:
     sender_name: str = ""
     subject: str = ""
     thread: str = ""  # provider thread key; replies are sent back on it
+    # Whether the channel vouches for the sender. An email says no unless the relay reports
+    # that it passed DMARC for its From address (see the mailbox connector); then the
+    # matching customer is only a suggestion that the clerk confirms.
+    sender_verified: bool = True
 
 
 @dataclass

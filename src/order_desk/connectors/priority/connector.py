@@ -16,12 +16,18 @@ Not provided by Priority's data model, so left empty for the order desk to confi
 field only.
 """
 
-from collections.abc import Iterable, Iterator
-from datetime import UTC, date, datetime
+from collections.abc import Callable, Iterable, Iterator
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from order_desk.connectors.base import ErpRejected, ErpUnavailable
+from order_desk.connectors.base import (
+    ErpAmbiguous,
+    ErpRejected,
+    ErpUnavailable,
+    FoundLine,
+    FoundOrder,
+)
 from order_desk.connectors.priority.client import PriorityClient, quote
 from order_desk.domain import BASE_UNIT, Customer, ErpOrder, ErpOrderRequest, Product
 
@@ -73,11 +79,11 @@ class PriorityConnector:
         client: PriorityClient,
         *,
         # ORDERS.REFERENCE is the customer's purchase order field ("Customer PO" in the
-        # form), a 25-character string that Priority's own screens show on the order and
-        # that is not filled in by any default or calculation. That makes it the natural
-        # home for a reference the sender supplies, and it is filterable. Alternatives:
-        # BOOKNUM (16 chars) or DETAILS (24 chars). Change it if the installation already
-        # uses REFERENCE for something else. Confirm the length in your own $metadata.
+        # form), a 25-character string shown on the order and meant for a reference the
+        # sender supplies, and it is filterable. Using it means the customer's own purchase
+        # order number is not sent with the order. Alternatives: BOOKNUM (16 chars) or
+        # DETAILS (24 chars). Change it if the installation already uses REFERENCE for
+        # something else. Confirm the length in your own $metadata.
         reference_field: str = "REFERENCE",
         reference_max_length: int = 25,
         # Price list used when a customer has no price list or the SKU is not in theirs.
@@ -93,15 +99,29 @@ class PriorityConnector:
         # Extra $filter on PARTBAL rows counted as stock, for example "TYPE ne 'F'" to leave
         # out plant-floor warehouses. Empty: every row.
         stock_filter: str = "",
-        # ORDERS.ORDSTATUSDES set on a header-only order left behind by a rejected create
-        # (see find_order). Priority refuses to delete orders ("can be closed"). The name is
-        # the status text of the API user's language. Empty: leave such headers alone.
+        # ORDERS.ORDSTATUSDES set on what a rejected create left behind (see find_order);
+        # orders in this status are not counted by find_order. Priority refuses to delete
+        # orders ("can be closed"). The name is the status text of the API user's language.
+        # Empty: leave leftovers alone (a partial one then blocks the request for a person).
         cancel_status: str = "Canceled",
         # Currency code sent on order lines (ORDERITEMS.ICODE). Empty: Priority's default.
         currency: str = "",
         # Send each line's discount percent explicitly as 0 (ORDERITEMS.PERCENT), so Priority
         # does not add the customer's own discount to a line whose price the order desk set.
         zero_line_discount: bool = True,
+        # PARTBAL fields that, with PARTNAME, identify one balance row. Paging with $skip
+        # needs a sort on a unique key, or rows can repeat or go missing between pages. Add
+        # the lot field if the installation keeps stock by lot.
+        stock_key: tuple[str, ...] = ("WARHSNAME", "LOCNAME", "CUSTNAME"),
+        # PARTBAL.BALANCE is stock on hand: an open sales order does not lower it, the
+        # shipment does. The order desk subtracts its own orders of this period from the
+        # figures read here (see ErpConnector in connectors/base.py). Set it to how long
+        # orders usually wait for shipment.
+        order_stock_lag: timedelta = timedelta(days=1),
+        # Which day it is for price validity (FROMDATE, EXPIRYDATE). Priority dates are the
+        # company's calendar days, so set `timezone` to the company's zone.
+        clock: Callable[[], datetime] | None = None,
+        timezone: tzinfo = UTC,
     ) -> None:
         self._client = client
         self._reference_field = reference_field
@@ -114,6 +134,10 @@ class PriorityConnector:
         self._currency = currency
         self._cancel_status = cancel_status
         self._zero_discount = zero_line_discount
+        self._stock_key = tuple(stock_key)
+        self.order_stock_lag = order_stock_lag
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._timezone = timezone
 
     # -- catalog and stock ----------------------------------------------------------------
 
@@ -169,7 +193,8 @@ class PriorityConnector:
         the configured warehouses). A negative sum counts as 0."""
         if filter_ is None:
             filter_ = self._clause()
-        params = {"$select": "PARTNAME,WARHSNAME,BALANCE", "$orderby": "PARTNAME"}
+        key = ",".join(("PARTNAME", *self._stock_key))
+        params = {"$select": f"{key},BALANCE", "$orderby": key}
         if filter_:
             params["$filter"] = filter_
         totals: dict[str, Decimal] = {}
@@ -237,7 +262,7 @@ class PriorityConnector:
         """
         customer = self._customer_prices(customer_id)
         lists = customer["lists"] + [self._base_list]
-        today = datetime.now(UTC).date()
+        today = self._clock().astimezone(self._timezone).date()
         result: dict[str, Decimal] = {}
         for chunk in _chunks(list(dict.fromkeys(skus))):
             params = {
@@ -329,21 +354,45 @@ class PriorityConnector:
 
     # -- orders ---------------------------------------------------------------------------
 
-    def find_order(self, reference: str) -> ErpOrder | None:
-        """The order carrying `reference`, or None.
+    def find_order(self, reference: str) -> FoundOrder | None:
+        """The live order carrying `reference`, with its lines, or None.
 
-        An order with no lines does not count. Priority creates the order header before it
-        checks the lines, so a POST rejected for a bad line (answer 400) can leave a header
-        with no lines behind; that is the leftover of a failed create, not an order.
+        Cancelled orders (`cancel_status`) do not count, nor does an order with no lines:
+        Priority creates the order header before it checks the lines, so a POST rejected for
+        a bad line (answer 400) can leave a header behind, which is the leftover of a failed
+        create, not an order. A header that kept some of its lines is returned with those
+        lines, so the caller sees that it differs from what was sent. More than one live
+        order raises ErpAmbiguous.
         """
+        rows = self._orders_with_reference(
+            reference, f"ORDNAME,{self._reference_field},ORDSTATUSDES,{TOTAL_FIELD}"
+        )
+        live = [r for r in rows if r.get("ORDERITEMS_SUBFORM") and not self._cancelled(r)]
+        if len(live) > 1:
+            raise ErpAmbiguous(reference, [_text(r.get("ORDNAME")) for r in live])
+        if not live:
+            return None
+        row = live[0]
+        return FoundOrder(
+            number=_text(row.get("ORDNAME")),
+            reference=reference,
+            total=_total(row),
+            lines=[
+                FoundLine(sku=_text(item.get("PARTNAME")), base_qty=_decimal(item.get("TQUANT")))
+                for item in row["ORDERITEMS_SUBFORM"]
+            ],
+        )
+
+    def _orders_with_reference(self, reference: str, select: str) -> list[dict[str, Any]]:
         params = {
             "$filter": f"{self._reference_field} eq {quote(reference)}",
-            "$select": f"ORDNAME,{self._reference_field},{TOTAL_FIELD}",
-            "$expand": "ORDERITEMS_SUBFORM($select=KLINE;$top=1)",
+            "$select": select,
+            "$expand": "ORDERITEMS_SUBFORM($select=KLINE,PARTNAME,TQUANT,TUNITNAME)",
             "$orderby": "ORDNAME",
             "$top": "20",
         }
-        for row in self._client.get("ORDERS", params).get("value", []):
+        rows = self._client.get("ORDERS", params).get("value", [])
+        for row in rows:
             # Priority ignores a $filter on a field it does not know and answers 200 with
             # unrelated rows, so a misspelt `reference_field` would "find" an arbitrary order.
             if _text(row.get(self._reference_field)) != reference:
@@ -351,13 +400,10 @@ class PriorityConnector:
                     f"Priority returned an order whose {self._reference_field} is not the "
                     f"reference; check that ORDERS.{self._reference_field} exists and is filterable"
                 )
-            if row.get("ORDERITEMS_SUBFORM"):
-                return ErpOrder(
-                    number=_text(row.get("ORDNAME")),
-                    reference=reference,
-                    total=_total(row),
-                )
-        return None
+        return rows
+
+    def _cancelled(self, row: dict[str, Any]) -> bool:
+        return bool(self._cancel_status) and _text(row.get("ORDSTATUSDES")) == self._cancel_status
 
     def create_order(self, order: ErpOrderRequest) -> ErpOrder:
         """POST one ORDERS entity with its lines as ORDERITEMS_SUBFORM (a deep insert).
@@ -370,8 +416,9 @@ class PriorityConnector:
 
         The line's discount percent is sent as 0 (`zero_line_discount`) so that Priority does
         not add the customer's own discount. The returned `ErpOrder.total` is the order's
-        DISPRICE; the caller compares it with `order.total`. A 400 can leave a header without lines
-        behind; it is cancelled here (see `_discard_leftovers`) before ErpRejected is raised.
+        DISPRICE; the caller compares it with `order.total`. A 400 can leave a header, with none
+        or some of its lines, behind; it is cancelled here (see `_discard_leftovers`) before
+        ErpRejected is raised.
         """
         if len(order.reference) > self._reference_max:
             raise ErpRejected(
@@ -385,7 +432,8 @@ class PriorityConnector:
             item: dict[str, Any] = {
                 "PARTNAME": line.sku,
                 "TQUANT": line.base_qty,
-                "PRICE": float(line.unit_price),
+                # A Decimal: the client writes it as a JSON number exactly, never via float.
+                "PRICE": line.unit_price,
             }
             if self._zero_discount:
                 item["PERCENT"] = 0
@@ -424,28 +472,25 @@ class PriorityConnector:
         return _total(row)
 
     def _discard_leftovers(self, reference: str) -> None:
-        """After a rejected create, cancel any header-only order carrying `reference`.
+        """After a rejected create, cancel every live order carrying `reference`.
 
-        Priority keeps the header of an order whose lines it rejected (see find_order), so
-        "rejected" would otherwise not mean "nothing was created". Priority does not delete
-        orders, so the leftover is set to `cancel_status`. Only orders with this reference
-        and no lines are touched. Failures here are ignored: the rejection that caused the
-        cleanup is what the caller must see, and find_order skips such orders anyway.
+        Priority keeps the header of an order whose lines it rejected, and the lines it
+        accepted before the bad one (see find_order), so "rejected" would otherwise not mean
+        "nothing was created". The caller only creates after find_order found no live order
+        with this reference, so whatever carries it now is what the rejected call left.
+        Priority does not delete orders, so the leftover is set to `cancel_status`. Failures
+        here are ignored: the rejection that caused the cleanup is what the caller must see,
+        and a partial leftover that stays is found and reported as differing from what was
+        sent.
         """
         if not self._cancel_status:
             return
-        params = {
-            "$filter": f"{self._reference_field} eq {quote(reference)}",
-            "$select": f"ORDNAME,{self._reference_field}",
-            "$expand": "ORDERITEMS_SUBFORM($select=KLINE;$top=1)",
-            "$top": "20",
-        }
         try:
-            rows = self._client.get("ORDERS", params).get("value", [])
+            rows = self._orders_with_reference(
+                reference, f"ORDNAME,{self._reference_field},ORDSTATUSDES"
+            )
             for row in rows:
-                if _text(row.get(self._reference_field)) == reference and not row.get(
-                    "ORDERITEMS_SUBFORM"
-                ):
+                if not self._cancelled(row):
                     number = quote(_text(row.get("ORDNAME")))
                     self._client.patch(f"ORDERS({number})", {"ORDSTATUSDES": self._cancel_status})
         except (ErpRejected, ErpUnavailable):

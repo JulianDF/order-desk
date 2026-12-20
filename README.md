@@ -25,7 +25,9 @@ The model only proposes lines: which product, which unit, how many, and which re
 
 ### Created once in the ERP
 
-Each request gets one order desk reference, unique in the database and fixed before the first attempt. Handoff looks up the reference in the ERP first (`find_order`), adopts an existing order if there is one, and only otherwise creates it. After a network error or timeout the request goes to an error state, and a retry starts again from the same look-up. What is guaranteed: the order desk looks the order up by its reference before every attempt, and after a create call that went unanswered it waits `HANDOFF_RETRY_WAIT_SECONDS` (default 120) before creating again, only looking the order up in the meantime. It cannot rule out a duplicate if the ERP finishes an unanswered create later than that. Concurrent handoffs of one request are reduced to one by an atomic claim in the database. Stock and the customer's prices are read again immediately before the order is created, and what is sent must equal what the clerk approved; otherwise approval is withdrawn. The order desk also reads back the total the ERP holds for the created order (when the ERP reports one). If it is not the approved total, the order stays submitted, the request shows both figures, and the customer confirmation waits until the clerk has checked the order in the ERP and sends it.
+Each request gets one order desk reference, unique in the database and fixed before the first attempt. Before every attempt the order desk looks the reference up in the ERP (`find_order`), adopts a matching order if there is one, and only otherwise creates it. Concurrent handoffs of one request are reduced to one by an atomic claim in the database. What a create call sends is stored first, and while a create call is unanswered the request is locked: a retry only looks the order up for `HANDOFF_RETRY_WAIT_SECONDS` (default 120) before it may create again. A duplicate cannot be ruled out if the ERP finishes an unanswered create later than that.
+
+An ERP order that does not match what was sent, or two orders carrying one reference, puts the request in a "Check ERP order" state and nothing goes to the customer until the clerk has resolved it in the ERP. Stock and the customer's prices are read again immediately before the order is created, and what is sent must equal what the clerk approved; otherwise approval is withdrawn. When the ERP reports an order total and it differs from the approved total, the order stays submitted, the request shows both figures, and the customer confirmation waits until the clerk has checked the order and sends it.
 
 ## How it connects
 
@@ -61,39 +63,45 @@ Then open http://127.0.0.1:8000.
 
 ### Demo mode
 
-With no `.env` file and no keys, the app starts in demo mode. It loads synthetic data from the `demo/` folder (a catalog of 75 products, 10 customers and 15 requests, all invented), with a simulated ERP and simulated channels. The default brand name and logo are also a sample and can be replaced in the Branding dialog. The login is `admin` / `admin`, shown on the login page only while that default login is in use; set `ADMIN_PASSWORD` and the page no longer shows anything. The demo data is invented sample data and is loaded only in demo mode. See [`demo/README.md`](demo/README.md).
+With no `.env` file and no keys, the app starts in demo mode. It loads synthetic data from the `demo/` folder (a catalog of 75 products, 10 customers and 15 requests, all invented), with a simulated ERP and simulated channels. The default brand name and logo are also a sample and can be replaced in the Branding dialog. The login is `admin` / `admin`, shown on the login page only while that default login is in use. The demo data is invented sample data and is loaded only in demo mode. See [`demo/README.md`](demo/README.md).
 
-Demo mode applies when no model, ERP or channel variable is set (`LLM_PROVIDER`, `LLM_API_KEY`, `ERP_PROVIDER`, the WhatsApp variables, `WEBFORM_SECRET`, `MAILBOX_WEBHOOK_SECRET`). Setting any of them turns it off.
+`DEMO_MODE` is optional. Empty, demo mode applies when no model, ERP or channel variable is set (`LLM_PROVIDER`, `LLM_API_KEY`, `ERP_PROVIDER`, the WhatsApp variables, `WEBFORM_SECRET`, `MAILBOX_WEBHOOK_SECRET`). A half-configured setup is refused at startup instead of silently falling back to demo: if those are all empty but any other connector setting, `ADMIN_PASSWORD` or `SECRET_KEY` is set, the container exits with a message naming what is set. To run the demo on purpose with your own password, set `DEMO_MODE=true`; it accepts `ADMIN_PASSWORD` and `SECRET_KEY` but no connector settings. `DEMO_MODE=false` insists on a live installation.
 
-If you add only a model key to `.env`, the app leaves demo mode and then refuses to start, because outside demo mode it needs an ERP, an admin password and a secret key. The container exits with a message naming `ERP_PROVIDER`, `ADMIN_PASSWORD` and `SECRET_KEY`. Either set all three (see "Going live") or empty the model variables to return to demo mode.
-
-The app logs a clear line at startup when it is in demo mode. Variables for a connector that does nothing in demo mode (`LLM_MODEL`, `LLM_BASE_URL`, `PRIORITY_*`, `SMTP_*`) do not turn demo mode off by themselves; if any are set while the deciding ones above are empty, the startup log lists them so a half-finished configuration is not silent.
-
-Demo mode with the default login is for your own machine. `order-desk --host <address>` with an address other than loopback refuses to start in demo mode unless `ADMIN_PASSWORD` is set to something other than `admin`. Under Docker the container listens on all interfaces, so Compose passes the host side of the port mapping (from `APP_BIND`) as `PUBLISHED_BIND`, and the app applies the same rule to that address. If you change `APP_BIND` to a non-loopback address, set `ADMIN_PASSWORD` first, or the container will not start. This is checked inside the app only; it cannot see a firewall, a reverse proxy or a port mapping you add yourself, so putting the default login on a network by other means is still your responsibility.
+Demo mode with the default login is for your own machine. `order-desk --host <address>` with an address other than loopback refuses to start in that case. Under Docker the container listens on all interfaces, so Compose passes the host side of the port mapping (from `APP_BIND`) as `PUBLISHED_BIND`, and the app applies the same rule to that address. To publish demo mode on a non-loopback address, set `DEMO_MODE=true` and your own `ADMIN_PASSWORD` first. An app started another way (for example `uvicorn order_desk.app:create_app --factory`) refuses requests that arrive on a non-loopback address while the default login is in use. The checks cannot see a firewall, a reverse proxy or a port mapping you add yourself, so putting the default login on a network by other means is still your responsibility.
 
 ### Going live
 
 Copy `.env.example` to `.env` and fill in the values. Every value is optional in the file; an empty value means the default.
 
-Outside demo mode the app refuses to start without an ERP (`ERP_PROVIDER`), with `ADMIN_PASSWORD` unset or equal to `admin`, or without `SECRET_KEY`.
+Outside demo mode the app refuses to start without an ERP (`ERP_PROVIDER`), without `ADMIN_PASSWORD` (at least 12 characters, not `admin`), or without `SECRET_KEY` (at least 32 characters).
 
 | Variables | What they are for | Required when |
 | --- | --- | --- |
-| `SECRET_KEY` | Signs session cookies | Outside demo mode |
-| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | The single admin login (username defaults to `admin`) | Password outside demo mode |
+| `DEMO_MODE` | `true` or `false`; see "Demo mode" | Optional |
+| `SECRET_KEY` | Signs session cookies, at least 32 characters. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"` | Outside demo mode |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | The single admin login (username defaults to `admin`); password at least 12 characters | Password outside demo mode |
 | `DATABASE_URL`, `DATA_DIR` | Postgres URL; folder for uploads and the SQLite fallback | Optional. Compose sets both |
+| `POSTGRES_PASSWORD` | Compose only: password of the bundled Postgres (default `orderdesk`). Letters, digits, `-`, `_` and `.` only. Set it before the first start: the database keeps the first one | Optional, recommended |
+| `FORWARDED_ALLOW_IPS`, `PUBLIC_ORIGIN` | Reverse proxy settings; see "Behind a reverse proxy" | Behind a reverse proxy |
 | `ERP_PROVIDER` | ERP connector to use (`priority`) | Outside demo mode |
 | `PRIORITY_BASE_URL` | Service root, `https://<host>/odata/Priority/<tabula.ini>/<company>` | `ERP_PROVIDER=priority` |
 | `PRIORITY_TOKEN`, or `PRIORITY_USERNAME` and `PRIORITY_PASSWORD` | Priority login | `ERP_PROVIDER=priority` |
-| `PRIORITY_APP_ID`, `PRIORITY_APP_KEY`, `PRIORITY_TIMEOUT`, `PRIORITY_REFERENCE_FIELD`, `PRIORITY_BASE_PRICE_LIST`, `PRIORITY_WAREHOUSES`, `PRIORITY_PART_FILTER`, `PRIORITY_CURRENCY` | Licence headers, timeout and field choices for Priority | Optional |
+| `PRIORITY_APP_ID`, `PRIORITY_APP_KEY`, `PRIORITY_TIMEOUT`, `PRIORITY_REFERENCE_FIELD`, `PRIORITY_BASE_PRICE_LIST`, `PRIORITY_WAREHOUSES`, `PRIORITY_PART_FILTER`, `PRIORITY_CURRENCY`, `PRIORITY_STOCK_KEY` | Licence headers, timeout and field choices for Priority | Optional |
+| `PRIORITY_ORDER_STOCK_LAG_HOURS` | Hours an order can be missing from Priority's stock figure (it drops at shipment); the desk subtracts its own orders of that period (default 24) | Optional |
+| `PRIORITY_TIMEZONE` | The company's time zone for price validity dates, such as `Asia/Jerusalem` (default UTC) | Optional |
 | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_BASE_URL` | Model used to draft orders | To draft from messages. `LLM_BASE_URL` is required for `openai_compatible` |
+| `LLM_TOKEN_LIMIT_PARAM` | `openai_compatible` only: `max_tokens` or `max_completion_tokens` (default: chosen from the endpoint) | Optional |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_GRAPH_VERSION` | WhatsApp channel | WhatsApp in use (the first four are all required together) |
-| `WEBFORM_SECRET`, `WEBFORM_REQUIRE_TIMESTAMP` | Website form channel | Website form in use |
-| `MAILBOX_WEBHOOK_SECRET`, `MAILBOX_REQUIRE_TIMESTAMP` | Mailbox channel | Mailbox in use |
+| `WHATSAPP_CONFIRMATION_TEMPLATE`, `WHATSAPP_TEMPLATE_LANGUAGE` | Approved template (one body parameter, the order number) used when the customer's last message is over 24 hours old, and its language code (default `en`). Without a template such a confirmation fails and the clerk is told why | Optional |
+| `WEBFORM_SECRET`, `WEBFORM_REQUIRE_TIMESTAMP` | Website form channel. A signed `X-Timestamp` is required unless the second is `false` | Website form in use |
+| `MAILBOX_WEBHOOK_SECRET`, `MAILBOX_REQUIRE_TIMESTAMP` | Mailbox channel. Same timestamp rule | Mailbox in use |
+| `MAILBOX_TRUST_SENDER` | `true` only if the mail relay accepts nothing but DMARC-authenticated mail (default `false`) | Optional |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_SECURITY` | Outgoing email (`starttls`, `ssl` or `none`) | Email replies and website confirmations |
-| `STOCK_MAX_AGE_MINUTES`, `MAX_LINE_QTY`, `REQUEST_ID_PREFIX` | Stock freshness (default 60), largest line quantity (default 1000), request id prefix | Optional |
+| `DEFAULT_PHONE_COUNTRY_CODE` | Country calling code, such as `972`, applied to phone numbers written with a leading 0 when recognising customers. Without it a national number matches only the same national number | Optional |
+| `INBOUND_RATE_PER_SENDER` | Messages per sender per hour that get an AI draft; later ones are stored and flagged for the clerk. `0` is no limit (default 30) | Optional |
+| `STOCK_MAX_AGE_MINUTES`, `MAX_LINE_QTY`, `REQUEST_ID_PREFIX` | Stock freshness (default 60), largest line quantity (default 1000), request id prefix (at most 8 letters, digits, `-` or `_`) | Optional |
 | `HANDOFF_RETRY_WAIT_SECONDS` | After a create call the ERP did not answer, how long a retry only looks the order up before it may create it again (default 120) | Optional |
-| `CATALOG_LINKS_FILE` | Path of a JSON file of approved accessories (`fits`) and substitutes, for ERPs such as Priority that supply none: `{"fits": {"<sku>": ["<sku>", ...]}, "substitutes": {...}}`. Checked at startup and merged onto the catalog on every sync where the ERP gave no list. Example: [`catalog-links.example.json`](catalog-links.example.json). Without it, accessory lines stay blocked until the clerk unlinks them, and no substitute is offered | Optional |
+| `CATALOG_LINKS_FILE` | Path of a JSON file of approved accessories (`fits`) and substitutes, for ERPs such as Priority that supply none: `{"fits": {"<sku>": ["<sku>", ...]}, "substitutes": {...}}`. Checked at startup and merged onto the catalog on every sync where the ERP gave no list. Example: [`catalog-links.example.json`](catalog-links.example.json). Under Compose, uncomment the volume line in `docker-compose.yml` that mounts the file at `/config/catalog-links.json` and set `CATALOG_LINKS_FILE=/config/catalog-links.json`. Without it, accessory lines stay blocked until the clerk unlinks them, and no substitute is offered | Optional |
 | `CURRENCY` | ISO 4217 code shown with amounts, such as `ILS`, `USD` or `EUR`. Display only: prices come from the ERP in its currency (default `ILS` in demo mode, none otherwise) | Optional |
 | `COOKIE_SECURE` | `true` or `false`: send the session cookie only over HTTPS. Empty is automatic: `false` in demo mode, `true` otherwise. Outside demo mode, reaching the app over plain HTTP (for example `http://127.0.0.1:8000`) needs `COOKIE_SECURE=false`, or login appears to succeed but the browser drops the cookie | Optional |
 | `APP_BIND` | Compose only: host address and port to publish on (default `127.0.0.1:8000`) | Optional |
@@ -107,18 +115,30 @@ Set `LLM_PROVIDER` to `anthropic` or `openai_compatible`, set `LLM_MODEL`, and s
 | URL | Verification |
 | --- | --- |
 | `/webhooks/whatsapp` | `X-Hub-Signature-256`, HMAC-SHA256 of the raw body with the app secret; `GET` answers Meta's verify-token handshake |
-| `/webhooks/web` | `X-Signature-256: sha256=<hex>`, HMAC-SHA256 of the raw body with `WEBFORM_SECRET`; optional signed `X-Timestamp` |
-| `/webhooks/email` | `X-Signature-256: sha256=<hex>`, HMAC-SHA256 of the raw body with `MAILBOX_WEBHOOK_SECRET`; optional signed `X-Timestamp` |
+| `/webhooks/web` | `X-Signature-256: sha256=<hex>`, HMAC-SHA256 of `<X-Timestamp>.<raw body>` with `WEBFORM_SECRET`; a signed `X-Timestamp` (unix seconds, at most 5 minutes old) is required by default |
+| `/webhooks/email` | The same scheme with `MAILBOX_WEBHOOK_SECRET` |
 
-A request with a missing or wrong signature is rejected with 401 (403 for a wrong WhatsApp verify token) and nothing is ingested. Real webhooks need a public HTTPS address: a tunnel when running locally, or a domain with a certificate on a server. A channel's routes exist only when its settings are present.
+A request with a missing or wrong signature is rejected with 401 (403 for a wrong WhatsApp verify token) and nothing is ingested. A body over 1 MB is refused with 413. Setting `WEBFORM_REQUIRE_TIMESTAMP` or `MAILBOX_REQUIRE_TIMESTAMP` to `false` accepts unsigned timestamps, which removes replay protection. Real webhooks need a public HTTPS address: a tunnel when running locally, or a domain with a certificate on a server. A channel's routes exist only when its settings are present.
+
+The mailbox relay should pass `"auth": {"dmarc": "pass"}` for mail that passed DMARC. Without it, an email whose address matches a customer account only suggests that account to the clerk, who confirms it before prices apply.
+
+### Behind a reverse proxy
+
+The stack has no TLS termination. Put it behind an HTTPS reverse proxy before exposing it, and:
+
+- Set `FORWARDED_ALLOW_IPS` to the proxy's address (comma-separated IPs or networks; `*` trusts every address). The app then takes the client address from `X-Forwarded-For` and the scheme from `X-Forwarded-Proto`, so the login delay counts each client by its own address. Empty trusts no proxy. If you start the app with `uvicorn order_desk.app:create_app --factory` instead, uvicorn's own `FORWARDED_ALLOW_IPS` handling applies.
+- Set `PUBLIC_ORIGIN` to the address users open, such as `https://orders.example.com`, or have the proxy forward the original `Host` header. Browser requests that change data are checked against it.
+- Keep `COOKIE_SECURE` on automatic (secure) once the app is reached over HTTPS.
 
 ### Network, data and branding
 
-- `APP_BIND` sets where Compose publishes the app. The default, `127.0.0.1:8000`, is reachable from the same machine only. Put the app behind HTTPS before exposing it. Set `ADMIN_PASSWORD` before changing it to anything other than loopback.
+- `APP_BIND` sets where Compose publishes the app. The default, `127.0.0.1:8000`, is reachable from the same machine only. Put the app behind HTTPS before exposing it.
 - The app container runs as an unprivileged user (uid 10001) and has a health check on `/healthz`. A `uploads` volume created by an earlier image that ran as root needs `docker compose run --rm --user root app chown -R 10001:10001 /data` once.
-- Login is limited to 5 failed attempts in 5 minutes per client address and user name, then answers 429 for about a minute. The counters are in memory and reset on restart. Changing `ADMIN_PASSWORD`, `ADMIN_USERNAME` or `SECRET_KEY` ends all sessions, and signing out ends the session on the server too. Sessions last 12 hours.
-- Browser requests that change data must carry `X-Requested-With: order-desk` and come from the same origin; webhooks are exempt because they are signed. The interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are switched off.
-- Data persists in two Compose volumes: `pgdata` (Postgres) and `uploads` (mounted at `/data`, which holds uploaded brand files).
+- Failed logins add a growing delay for each client address and user name: after 5 free failures the wait doubles from 2 seconds up to 30, and an address with 25 failures is locked for a minute (429). The counters are in memory and reset on restart. Changing `ADMIN_PASSWORD`, `ADMIN_USERNAME` or `SECRET_KEY` ends all sessions, and signing out ends the session on the server too. Sessions last 12 hours.
+- Browser requests that change data must carry `X-Requested-With: order-desk` and come from the same origin; webhooks are exempt because they are signed. JSON bodies are limited to 64 KB, webhook bodies to 1 MB. Responses carry a Content-Security-Policy and other security headers. The interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are switched off.
+- Data persists in two Compose volumes: `pgdata` (Postgres) and `uploads` (mounted at `/data`, which holds uploaded brand files). Back both up yourself.
+- Schema migrations (Alembic) are applied at startup.
+- The Docker image installs the runtime dependencies pinned in `requirements.lock`.
 - The look is white-label. In the Branding dialog you can set the name, colours and a logo. Logos may be PNG, JPEG, WebP or SVG, up to 1 MB. SVG files are sanitised on upload. The default look can be replaced.
 
 ## Development
@@ -154,16 +174,24 @@ demo/              synthetic sample data, loaded only in demo mode
 
 Design notes are in [`docs/design.md`](docs/design.md) and the JSON API is described in [`docs/api.md`](docs/api.md).
 
-## Limits and status
+## Limits and security notes
 
-- One admin login. There are no user accounts or roles.
-- WhatsApp free-form replies work only inside the 24-hour customer service window. Template messages are not sent, so a late confirmation fails and can be retried.
+See also [`SECURITY.md`](SECURITY.md).
+
+- One shared admin login. Events record the acting username, but there are no per-user accounts or roles.
+- A single app process is assumed: the draft queue and the login rate limiter are in memory.
+- No TLS termination in the stack. Run it behind an HTTPS reverse proxy.
+- Customer message text, email subjects, the customer's name and catalog entries are sent to the configured model provider. Choose the provider and its data terms accordingly.
+- The model only proposes lines and treats message text as data. It never sets prices, customers or stock. Whether a line is "certain" is the model's own judgement, which is why lines with any doubt need individual clerk review.
+- An email's sender identity depends on the relay's DMARC result. The website form is typed by the visitor, so a matching customer is only suggested.
+- Stock is the ERP's on-hand figure minus this desk's own recent orders. There is no reservation between approved-but-unsubmitted requests, and open orders made in other systems are not visible.
+- WhatsApp free-form replies work only inside Meta's 24-hour customer service window; outside it a confirmation needs an approved template (`WHATSAPP_CONFIRMATION_TEMPLATE`).
 - The mailbox connector takes a signed webhook and sends by SMTP. Gmail and Microsoft 365 need a relay that adapts their notifications to it.
 - The website form has no thread; replies to website requests go by email only when the form gave an address.
-- Priority is the only real ERP connector. Its field assumptions (the order reference field, unit conversion, price-list order, customer-specific part prices not applied) are listed in its README.
-- An ERP can still apply its own discounts or rounding. The Priority connector asks it not to, but whether every installation honours that is not confirmed; the comparison of totals is what catches it.
-- Tables are created at startup. There are no database migrations.
-- Webhooks are verified, but real webhooks need a public HTTPS address that you provide.
+- Priority is the only real ERP connector. Some of its behaviour rests on the vendor documentation and stays an assumption (unit conversion direction, which stock rows are sellable, discount handling); they are listed in its README.
+- An ERP can apply its own discounts or rounding. The Priority connector asks it not to; the comparison of totals is what catches it.
+- Real webhooks need a public HTTPS address that you provide.
+- Back up the Postgres and uploads volumes yourself.
 
 ## Licence
 

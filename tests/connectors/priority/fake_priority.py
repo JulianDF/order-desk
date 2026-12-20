@@ -1,15 +1,16 @@
 """A small in-process fake of Priority's OData REST API, served through httpx.MockTransport.
 
 It understands only what the connector sends: `eq` clauses joined by and/or in $filter,
-$top, $skip, $expand (subforms already stored on the record; options in parentheses are
-ignored), POST to ORDERS with a deep insert and PATCH of an order. Entity and field names
-follow the Priority documentation. Behaviour copied from a real Priority server:
+$top, $skip, $orderby (on every listed field), $expand (subforms already stored on the
+record; options in parentheses are ignored), POST to ORDERS with a deep insert and PATCH of
+an order. Entity and field names follow the Priority documentation. The behaviour it models
+is what the connector is written to expect from Priority:
 
 - a write rejected by a business rule answers 400 with {"FORM": {"InterfaceErrors":
   {"text": ...}}}, not an OData {"error": ...} body;
 - the order header is created before its lines are checked, so a rejected line leaves a
-  header with no lines behind (mode "reject_line"); a bad customer creates nothing
-  (mode "reject");
+  header behind: with no lines (mode "reject_line") or with the lines accepted before the
+  bad one (mode "reject_partial"); a bad customer creates nothing (mode "reject");
 - orders cannot be deleted, only given another status;
 - Priority keeps the line price it is sent but applies the customer's own part discount to a
   line that does not state its PERCENT (sent price 249, line PERCENT 8, line total 229.08); a
@@ -38,8 +39,9 @@ class FakePriority:
         self.requests: list[httpx.Request] = []
         self.post_bodies: list[dict[str, Any]] = []
         self.patch_bodies: list[dict[str, Any]] = []
-        # "before", "after", "after_timeout", "reject" (nothing created) or "reject_line"
-        # (a header without lines is left behind).
+        # "before", "after", "after_timeout", "reject" (nothing created), "reject_line" (a
+        # header without lines is left behind) or "reject_partial" (the header and the first
+        # line are left behind).
         # Part discounts by (customer, part): the percent Priority adds to a line that does not
         # state its own PERCENT. `vat_rate` feeds VAT and TOTPRICE; `order_discount` is the
         # order's general discount percent.
@@ -72,10 +74,11 @@ class FakePriority:
             }
         )  # fmt: skip
 
-    def add_balance(self, sku, qty, warehouse="Main"):
+    def add_balance(self, sku, qty, warehouse="Main", location="0", status="Goods"):
         self.balances.append(
-            {"PARTNAME": sku, "WARHSNAME": warehouse, "BALANCE": Decimal(str(qty))}
-        )
+            {"PARTNAME": sku, "WARHSNAME": warehouse, "LOCNAME": location, "CUSTNAME": status,
+             "BALANCE": Decimal(str(qty))}
+        )  # fmt: skip
 
     def add_customer(self, custname, name, *, phone=None, email=None, lists=(), people=(),
                      inactive=None, address=None, part_prices=()):  # fmt: skip
@@ -121,9 +124,9 @@ class FakePriority:
     def _get(self, rows: list[dict[str, Any]], request: httpx.Request) -> httpx.Response:
         q = request.url.params
         selected = [r for r in rows if self._matches(r, q.get("$filter", ""))]
-        key = (q.get("$orderby") or "").split(" ")[0]
-        if key:
-            selected.sort(key=lambda r: str(r.get(key)))
+        keys = [k.strip().split(" ")[0] for k in (q.get("$orderby") or "").split(",") if k.strip()]
+        if keys:
+            selected.sort(key=lambda r: [str(r.get(k)) for k in keys])
         skip = int(q.get("$skip", 0))
         top = min(int(q.get("$top", self.page_cap)), self.page_cap)
         expand = set(re.findall(r"(\w+_SUBFORM)", q.get("$expand", "")))
@@ -157,12 +160,13 @@ class FakePriority:
         order["ORDNAME"] = ordname
         order["ORDSTATUSDES"] = "Draft"
         lines = body.get("ORDERITEMS_SUBFORM", [])
-        order["ORDERITEMS_SUBFORM"] = [] if mode == "reject_line" else [
-            self._priced(body.get("CUSTNAME"), line, n) for n, line in enumerate(lines, 1)
+        kept = {"reject_line": 0, "reject_partial": 1}.get(mode, len(lines))
+        order["ORDERITEMS_SUBFORM"] = [
+            self._priced(body.get("CUSTNAME"), line, n) for n, line in enumerate(lines[:kept], 1)
         ]  # fmt: skip
         self._totals(order)
         self.orders.append(order)
-        if mode == "reject_line":
+        if mode in ("reject_line", "reject_partial"):
             return self._form_error(400, "Line 2 - part TRBAD: value 'TRBAD' does not exist.")
         if mode == "after":
             return self._error(503, "Service Unavailable")

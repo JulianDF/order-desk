@@ -5,6 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from order_desk.api import requests, workspace
+from order_desk.api.deps import bind_actor
 from order_desk.auth import require_user
 from order_desk.service.deps import Blocked, Invalid, NotFound, ServiceError, UpstreamFailed
 
@@ -12,7 +13,7 @@ STATUS = {NotFound: 404, Blocked: 409, Invalid: 422, UpstreamFailed: 502}
 
 
 def api_router(*, demo: bool) -> APIRouter:
-    router = APIRouter(prefix="/api", dependencies=[Depends(require_user)])
+    router = APIRouter(prefix="/api", dependencies=[Depends(require_user), Depends(bind_actor)])
     router.include_router(workspace.router)
     router.include_router(requests.router)
     if demo:

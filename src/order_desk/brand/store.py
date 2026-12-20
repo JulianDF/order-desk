@@ -1,8 +1,11 @@
 """Brand kit storage and validation. Uploaded values overlay the default kit."""
 
 import json
+import os
 import re
 import secrets
+import struct
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,6 +15,7 @@ from order_desk.brand.svg import SvgRejected, sanitize_svg
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "web" / "brand_default"
 
 MAX_LOGO_BYTES = 1024 * 1024
+MAX_PIXELS_PER_SIDE = 4096
 MAX_NAME_LENGTH = 60
 MAX_TAGLINE_LENGTH = 80
 COLOR_KEYS = (
@@ -78,6 +82,58 @@ def detect_kind(data: bytes) -> str | None:
     return None
 
 
+def _png_size(data: bytes) -> tuple[int, int] | None:
+    if len(data) < 24 or data[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", data[16:24])
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int] | None:
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            return None
+        marker = data[i + 1]
+        if marker == 0xFF:  # fill byte
+            i += 1
+            continue
+        if marker in (0x01, *range(0xD0, 0xD9)):  # markers without a length
+            i += 2
+            continue
+        length = struct.unpack(">H", data[i + 2 : i + 4])[0]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", data[i + 5 : i + 9])
+            return width, height
+        if length < 2:
+            return None
+        i += 2 + length
+    return None
+
+
+def _webp_size(data: bytes) -> tuple[int, int] | None:
+    chunk = data[12:16]
+    if chunk == b"VP8X" and len(data) >= 30:
+        return (
+            int.from_bytes(data[24:27], "little") + 1,
+            int.from_bytes(data[27:30], "little") + 1,
+        )
+    if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+        bits = int.from_bytes(data[21:25], "little")
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+        width, height = struct.unpack("<HH", data[26:30])
+        return width & 0x3FFF, height & 0x3FFF
+    return None
+
+
+def raster_size(kind: str, data: bytes) -> tuple[int, int] | None:
+    """Pixel size read from the file header, or None when the header is unreadable."""
+    try:
+        return {"png": _png_size, "jpg": _jpeg_size, "webp": _webp_size}[kind](data)
+    except (struct.error, IndexError):
+        return None
+
+
 @dataclass
 class Logo:
     data: bytes
@@ -89,6 +145,7 @@ class BrandStore:
     def __init__(self, data_dir: str | Path) -> None:
         self.dir = Path(data_dir) / "brand"
         self.meta_path = self.dir / "brand.json"
+        self._lock = threading.RLock()
 
     def default(self) -> dict[str, Any]:
         return json.loads((DEFAULT_DIR / "brand.json").read_text(encoding="utf-8"))
@@ -103,8 +160,14 @@ class BrandStore:
     def _write_meta(self, meta: dict[str, Any]) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         tmp = self.dir / f".brand-{secrets.token_hex(4)}.tmp"
-        tmp.write_text(json.dumps(meta), encoding="utf-8")
-        tmp.replace(self.meta_path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(meta))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.meta_path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _logo_name(self, meta: dict[str, Any]) -> str | None:
         name = meta.get("logo")
@@ -133,6 +196,10 @@ class BrandStore:
         }
 
     def update(self, name: Any = None, tagline: Any = None, colors: Any = None) -> dict[str, Any]:
+        with self._lock:
+            return self._update(name, tagline, colors)
+
+    def _update(self, name: Any, tagline: Any, colors: Any) -> dict[str, Any]:
         meta = self._uploaded()
         if name is not None:
             meta["name"] = validate_text(name, "name", MAX_NAME_LENGTH, required=True)
@@ -152,25 +219,37 @@ class BrandStore:
         if kind == "svg":
             try:
                 data = sanitize_svg(data)
-            except SvgRejected as exc:
-                raise BrandError(str(exc), 422) from exc
+            except (SvgRejected, RecursionError) as exc:
+                raise BrandError(str(exc) or "SVG is nested too deeply", 422) from exc
+        else:
+            size = raster_size(kind, data)
+            if size is None or min(size) < 1:
+                raise BrandError("Logo image header could not be read", 422)
+            if max(size) > MAX_PIXELS_PER_SIDE:
+                limit = MAX_PIXELS_PER_SIDE
+                raise BrandError(f"Logo image must be at most {limit} by {limit} pixels", 422)
         filename = f"logo-{secrets.token_hex(8)}.{kind}"
         self.dir.mkdir(parents=True, exist_ok=True)
-        (self.dir / filename).write_bytes(data)
-        meta = self._uploaded()
-        old = self._logo_name(meta)
-        meta["logo"] = filename
-        self._write_meta(meta)
-        if old:
-            (self.dir / old).unlink(missing_ok=True)
+        with self._lock:
+            (self.dir / filename).write_bytes(data)
+            meta = self._uploaded()
+            old = self._logo_name(meta)
+            meta["logo"] = filename
+            self._write_meta(meta)
+            if old:
+                (self.dir / old).unlink(missing_ok=True)
         return self.current()
 
     def reset(self) -> dict[str, Any]:
+        with self._lock:
+            self._reset_files()
+        return self.current()
+
+    def _reset_files(self) -> None:
         if self.dir.is_dir():
             for path in self.dir.iterdir():
                 if path.is_file() and (path == self.meta_path or _LOGO_FILE.match(path.name)):
                     path.unlink(missing_ok=True)
-        return self.current()
 
     def logo(self) -> Logo:
         name = self._logo_name(self._uploaded())

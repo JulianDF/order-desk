@@ -64,7 +64,12 @@ def test_order_after_reply_and_substitute(demo_env):
     assert [x["sku"] for x in lid["substitutes"]] == ["LID-95R"]
 
     actions.accept_substitute(deps, rid, "b", "LID-95R", agreed=True)
-    actions.review_all(deps, rid)
+    # Every line of this draft carries an AI note, so "review all" leaves each one for the
+    # clerk to review on its own.
+    assert actions.review_all(deps, rid) == 3
+    assert "approve" not in detail(demo_env, rid)["actions"]
+    for line_id in ("a", "b", "c"):
+        actions.review_line(deps, rid, line_id)
     actions.approve(deps, rid)
     assert detail(demo_env, rid)["total"] == "881.00"
     handoff.handoff(deps, rid)
@@ -189,3 +194,13 @@ def test_simulated_arrival_opens_a_new_drafted_request(demo_env):
     d = detail(demo_env, rid)
     assert d["drafting"] == "drafted"
     assert d["lines"]
+
+
+def test_demo_numbers_typed_in_national_form_are_recognised(demo_env):
+    from order_desk.service.intake import recognise
+
+    deps = demo_env.deps
+    assert demo_env.demo.data.phone_country_code == "972"
+    assert deps.intake_policy.phone_country_code == "972"
+    with deps.session() as s:
+        assert recognise(s, "055-501-0001", deps.intake_policy.phone_country_code)

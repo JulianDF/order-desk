@@ -1,10 +1,19 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
+# Dependencies first, at the exact versions in the lock, so this layer is cached until the
+# lock changes. The package itself is then installed without resolving anything again.
+COPY requirements.lock ./
+RUN pip install -r requirements.lock
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY demo ./demo
-RUN pip install --no-cache-dir .
+RUN pip install --no-deps .
 
 # Run as an unprivileged user. /data is created and owned by it before the volume is mounted,
 # so a new named volume inherits that ownership.

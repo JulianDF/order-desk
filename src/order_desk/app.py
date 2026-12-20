@@ -4,13 +4,15 @@ import html
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import StaticFiles
 
@@ -18,28 +20,34 @@ from order_desk.api import api_router, install_error_handlers
 from order_desk.auth import (
     SESSION_MAX_AGE,
     AuthState,
-    ConfigError,
     CsrfMiddleware,
+    check_bind,
     check_credentials,
     cookie_secure,
     current_user,
-    ignored_connector_variables,
     require_user,
     resolve_settings,
+    serves_default_demo_login,
     uses_default_login,
 )
 from order_desk.brand import brand_router
 from order_desk.config import Settings, get_settings
 from order_desk.connectors.factory import Connectors, build_connectors
-from order_desk.db import create_tables, make_engine, make_session_factory
+from order_desk.db import make_engine, make_session_factory
 from order_desk.domain import InboundMessage
+from order_desk.http_limits import (
+    BodySizeLimitMiddleware,
+    DemoLoopbackMiddleware,
+    SecurityHeadersMiddleware,
+)
+from order_desk.migrations import upgrade_database
 from order_desk.service import drafting, erp_sync, intake
 from order_desk.service.catalog_links import catalog_links_from_settings
 from order_desk.service.deps import Deps, Runner
+from order_desk.store.tables import RequestRow
 
 STATIC_DIR = Path(__file__).parent / "web" / "static"
 DEFAULT_PREFIX = "R-"
-MAX_PREFIX_LENGTH = 8  # keeps the ERP reference within 25 characters
 
 log = logging.getLogger(__name__)
 
@@ -55,8 +63,19 @@ class _StaticFiles(StaticFiles):
 
 
 class LoginBody(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=200)
+    password: str = Field(max_length=1024)
+
+
+def requeue_pending_drafts(deps: Deps) -> list[str]:
+    """Queue again the drafts a stopped process left unfinished: the queue is in memory."""
+    with deps.session() as session:
+        ids = list(session.scalars(select(RequestRow.id).where(RequestRow.drafting == "pending")))
+    for request_id in ids:
+        deps.runner(partial(drafting.draft_in_background, deps, request_id))
+    if ids:
+        log.info("Re-queued %d unfinished AI drafts", len(ids))
+    return ids
 
 
 def create_app(
@@ -71,9 +90,9 @@ def create_app(
     Nothing here calls the ERP; the catalog is read at startup and fails soft.
     """
     settings = resolve_settings(settings or get_settings())
+    if settings.published_bind.strip():
+        check_bind(settings, "")  # main() checks its --host; this covers other servers
     prefix = settings.request_id_prefix.strip()
-    if len(prefix) > MAX_PREFIX_LENGTH:
-        raise ConfigError(f"REQUEST_ID_PREFIX must be at most {MAX_PREFIX_LENGTH} characters.")
     engine = make_engine(settings)
     session_factory = make_session_factory(engine)
 
@@ -108,16 +127,22 @@ def create_app(
         catalog_links=catalog_links_from_settings(settings),
         handoff_retry_wait=timedelta(seconds=max(settings.handoff_retry_wait_seconds, 0)),
     )
+    deps.intake_policy = intake.IntakePolicy.from_settings(settings)
     if demo is not None:
         deps.extra_actions = partial(demo.extra_actions, deps)
+        if not deps.intake_policy.phone_country_code and demo.data.phone_country_code:
+            deps.intake_policy = replace(
+                deps.intake_policy, phone_country_code=demo.data.phone_country_code
+            )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        create_tables(engine)
+        upgrade_database(engine)
         if demo is not None:
             demo.seed_if_empty(deps)
         else:
             erp_sync.sync_catalog(deps)  # fails soft: logged, shown on Connections
+        requeue_pending_drafts(deps)
         yield
         if executor is not None:
             executor.shutdown(wait=True)
@@ -135,21 +160,12 @@ def create_app(
             "Do not expose this to a network.",
             login_text,
         )
-        ignored = ignored_connector_variables(settings)
-        if ignored:
-            log.warning(
-                "Still in demo mode: %s %s set but no model, ERP or channel is configured "
-                "(LLM_PROVIDER, LLM_API_KEY, ERP_PROVIDER, the WhatsApp variables, WEBFORM_SECRET "
-                "or MAILBOX_WEBHOOK_SECRET). These variables are ignored.",
-                ", ".join(ignored),
-                "is" if len(ignored) == 1 else "are",
-            )
 
     app = FastAPI(
         title="Order desk", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     app.state.settings = settings
-    app.state.auth = AuthState(settings)
+    app.state.auth = AuthState(settings, session_factory)
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.deps = deps
@@ -162,7 +178,12 @@ def create_app(
         https_only=cookie_secure(settings),
         max_age=SESSION_MAX_AGE,
     )
-    app.add_middleware(CsrfMiddleware)  # added last, so it runs first
+    # Each middleware added wraps the ones before it, so the last one added runs first.
+    app.add_middleware(CsrfMiddleware, public_origin=settings.public_origin)
+    if serves_default_demo_login(settings) and not settings.published_bind.strip():
+        app.add_middleware(DemoLoopbackMiddleware)
+    app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=cookie_secure(settings))
     install_error_handlers(app)
     app.include_router(api_router(demo=demo is not None))
     app.include_router(brand_router(settings.data_dir, require_user))

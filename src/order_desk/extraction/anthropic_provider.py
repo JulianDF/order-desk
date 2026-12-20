@@ -6,24 +6,28 @@ model's reply to the schema, and the reply is one JSON text block. This is the d
 to get schema-conforming JSON (https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 Forced `tool_choice` is not used: current models reject it with a 400.
 
+The user turn is two text blocks: the catalog first, marked with `cache_control`
+(`{"type": "ephemeral"}`, a field of `TextBlockParam` in the installed SDK), then the
+customer and the thread. The system prompt and the catalog form a prefix that repeats from
+call to call, so the API can serve it from its prompt cache. A prefix shorter than the
+model's minimum cacheable length is simply not cached.
+
 Every failure is raised as `ExtractionError` with a message that is safe to show a clerk.
 """
 
 import json
-import re
 from typing import Any
 
 from .base import Draft, ExtractionError, ExtractionInput
-from .core import OUTPUT_SCHEMA, SYSTEM_PROMPT, build_user_content, parse_draft
+from .core import OUTPUT_SCHEMA, SYSTEM_PROMPT, build_user_parts, parse_draft, safe_error
 
-_SECRET = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
+DEFAULT_TIMEOUT = 120.0  # seconds for one attempt
+DEFAULT_MAX_RETRIES = 2  # the SDK retries connection errors, 408, 409, 429 and 5xx
 
 
-def _safe(text: str, limit: int = 200) -> str:
+def _safe(text: str, limit: int = 160) -> str:
     """Trim an API message and mask anything that looks like a key."""
-    text = " ".join(str(text).split())
-    text = _SECRET.sub("[hidden]", text)
-    return text if len(text) <= limit else text[: limit - 1] + "..."
+    return safe_error(text, limit)
 
 
 def describe_api_error(exc: Exception) -> str:
@@ -58,9 +62,10 @@ class AnthropicExtractor:
         api_key: str,
         model: str,
         base_url: str = "",
-        timeout: float = 60.0,
+        timeout: float = DEFAULT_TIMEOUT,
         max_tokens: int = 8192,
         client: Any = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
         if not model:
             raise ValueError("model is required")
@@ -69,18 +74,26 @@ class AnthropicExtractor:
         if client is None:
             import anthropic
 
-            kwargs: dict[str, Any] = {"api_key": api_key, "timeout": timeout}
+            kwargs: dict[str, Any] = {
+                "api_key": api_key,
+                "timeout": timeout,
+                "max_retries": max_retries,
+            }
             if base_url:
                 kwargs["base_url"] = base_url
             client = anthropic.Anthropic(**kwargs)
         self.client = client
 
-    def _create(self, user_content: str) -> Any:
+    def _create(self, catalog: str, request: str) -> Any:
+        content = [
+            {"type": "text", "text": catalog, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": request},
+        ]
         return self.client.messages.create(
             model=self.model,
             max_tokens=self.max_tokens,
             system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": user_content}],
+            messages=[{"role": "user", "content": content}],
             output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
         )
 
@@ -88,7 +101,7 @@ class AnthropicExtractor:
         import anthropic
 
         try:
-            response = self._create(build_user_content(data))
+            response = self._create(*build_user_parts(data))
         except anthropic.APIError as exc:
             raise ExtractionError(f"Model request failed: {describe_api_error(exc)}.") from exc
         return parse_draft(self._answer(response), data)

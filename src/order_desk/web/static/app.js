@@ -7,6 +7,7 @@ import {
 } from "./format.js";
 
 const POLL_MS = 3000;
+const POLL_MAX_MS = 15000;
 const $app = document.getElementById("app");
 const $modal = document.getElementById("modal-root");
 
@@ -55,18 +56,23 @@ function toast(text) {
 
 /** Runs an API call. Errors show the API's own text; on a refused or failed action the
  * server may have recorded something, so the detail and list are fetched again. */
-async function attempt(fn, { reload = true } = {}) {
-  if (st.busy) return null;
+async function attempt(fn, { reload = true, onError = null } = {}) {
+  if (st.busy) {
+    toast("Please wait, the previous action is still running.");
+    return null;
+  }
   st.busy = true;
+  document.body.classList.add("is-busy");
   try {
     return await fn();
   } catch (err) {
     if (!(err instanceof ApiError)) throw err;
-    if (err.status !== 401) toast(err.message);
+    if (err.status !== 401) (onError || toast)(err.message);
     if (reload && [409, 422, 502].includes(err.status)) await refreshQuiet();
     return null;
   } finally {
     st.busy = false;
+    document.body.classList.remove("is-busy");
   }
 }
 
@@ -273,19 +279,35 @@ function detail() {
   const stale = !locked && has(d, "refresh_stock") && (d.stock_stale || !d.stock_checked_at);
   const ownerValue = st.drafts[`owner:${d.id}`] ?? d.owner;
   return h`<div class="detail-header"><button class="mobile-back text-btn" data-action="back">${icon("back")} Inbox</button><div class="request-meta"><span class="mono">${d.id}</span><span>Received ${clock(d.received_at)}</span>${pill(d.badge, d.status)}</div><div class="detail-title"><div><h2>${c ? c.name : "Identify this customer"}</h2><p>${d.subject}</p></div><label class="owner-label">Owner<input id="owner" type="text" maxlength="100" placeholder="Unassigned" aria-label="Request owner" value="${ownerValue}" ${has(d, "assign_owner") ? "" : trustedAttr("disabled")}></label></div></div>
+    ${d.reconcile ? reconcilePanel(d) : ""}
+    ${d.create_unresolved && !d.reconcile ? h`<div class="notice danger">${icon("alert")}<div><strong>The ERP did not answer the last attempt to create this order</strong><p>The ERP may already hold it, so this request is locked. Retry the handoff: it asks the ERP for the order first and creates it only if the ERP shows none.</p></div></div>` : ""}
     ${d.status === "submitted" ? submittedBanner(d) : ""}
     ${d.status === "linked" ? h`<div class="success-banner">${icon("link")}<div><strong>Linked to ${dup ? dup.of : "another request"}</strong><span>This conversation stays in the history. A second order was not created.</span></div>${dup ? h`<button class="btn" data-action="select" data-value="${dup.of}">Open original</button>` : ""}</div>` : ""}
-    ${dup && !dup.resolved && !locked ? h`<div class="notice amber">${icon("link")}<div><strong>This may be the same order as ${dup.of}</strong><p>A request reference already seen on another channel.</p></div><button class="btn" data-action="duplicate">Compare</button></div>` : ""}
-    ${!c && has(d, "pick_customer") ? h`<div class="notice amber">${icon("alert")}<div><strong>The sender is not linked to an account</strong><p>Confirm the customer before prices or an order can be approved.</p>${d.suggested_customer ? h`<p>The website form's details match <strong>${d.suggested_customer.name}</strong>. Anyone can type them, so confirm it is this account.</p><button class="btn" data-action="confirmcustomer" data-value="${d.suggested_customer.id}">Confirm ${d.suggested_customer.name}</button>` : ""}<label>Customer<select id="customer" aria-label="Select confirmed customer"><option value="">Choose an account…</option>${(st.customers || []).map((x) => h`<option value="${x.id}">${x.name}</option>`)}</select></label></div></div>` : ""}
+    ${dup && !dup.resolved && !locked && !d.reconcile ? h`<div class="notice amber">${icon("link")}<div><strong>This may be the same order as ${dup.of}</strong><p>A request reference already seen on another channel.</p></div><button class="btn" data-action="duplicate">Compare</button></div>` : ""}
+    ${!c && has(d, "pick_customer") ? h`<div class="notice amber">${icon("alert")}<div><strong>The sender is not linked to an account</strong><p>Confirm the customer before prices or an order can be approved.</p>${d.suggested_customer ? h`<p>${suggestedCustomerText(d)}</p><button class="btn" data-action="confirmcustomer" data-value="${d.suggested_customer.id}">Confirm ${d.suggested_customer.name}</button>` : ""}<label>Customer<select id="customer" aria-label="Select confirmed customer"><option value="">Choose an account…</option>${(st.customers || []).map((x) => h`<option value="${x.id}">${x.name}</option>`)}</select></label></div></div>` : ""}
     ${stale ? h`<div class="notice amber">${icon("refresh")}<div><strong>Stock snapshot needs checking</strong><p>Refresh stock before approving.</p></div><button class="btn" data-action="sync">Refresh stock</button></div>` : ""}
     <div class="detail-columns">${conversation(d, c, locked)}${draft(d, c, locked)}</div>`;
+}
+
+function suggestedCustomerText(d) {
+  const name = h`<strong>${d.suggested_customer.name}</strong>`;
+  if (d.channel === "email") return h`The sender address matches ${name}, but the email was not authenticated, so confirm it is this account.`;
+  if (d.channel === "web") return h`The website form's details match ${name}. Anyone can type them, so confirm it is this account.`;
+  return h`The sender matches ${name}. Confirm it is this account.`;
+}
+
+function reconcilePanel(d) {
+  const number = st.drafts[`reconcile:${d.id}`] ?? d.erp_order_number ?? "";
+  const can = has(d, "resolve_reconciliation");
+  return h`<div class="notice danger reconcile-panel">${icon("alert")}<div><strong>Check this order in the ERP before going on</strong><p>${d.reconcile}</p><p>Nothing more is sent to the ERP or the customer until you record what the ERP holds.</p>
+    ${can ? h`<form class="reconcile-form" data-form="reconcile"><label>ERP order kept for this request<input id="reconcile-number" type="text" name="number" maxlength="64" required autocomplete="off" placeholder="ERP order number" value="${number}"></label><div class="reconcile-choices"><button class="btn dark" type="submit">This ERP order is the right one</button>${d.erp_order_number ? "" : h`<button class="btn" type="button" data-action="reconcilenone">No valid ERP order exists — reopen</button>`}</div></form>` : ""}</div></div>`;
 }
 
 function submittedBanner(d) {
   const conf = d.confirmation;
   const note = conf === "sent" ? " · Order number sent to the customer" : conf === "failed" ? " · Sending the order number to the customer failed" : "";
   const differs = d.erp_total_differs ? h`<span class="warn-line">The ERP recorded a total of ${money(d.erp_total)}; the approved total was ${money(d.submitted_total)}. Check the order in the ERP. The order number has not been sent to the customer.</span>` : "";
-  const retry = d.erp_total_differs ? "Send confirmation" : "Retry confirmation";
+  const retry = d.confirmation_uncertain ? "Send again (may already have been delivered)" : d.erp_total_differs ? "Send confirmation" : "Retry confirmation";
   return h`<div class="success-banner">${icon("check")}<div><strong>Order ${d.erp_order_number} created</strong><span>ERP order created · ${money(d.submitted_total)} before tax${note}</span>${differs}</div>${has(d, "retry_confirmation") ? h`<button class="btn" data-action="retryconfirmation">${icon("refresh")} ${retry}</button>` : ""}${has(d, "export") ? h`<button class="btn" data-action="export">${icon("download")} Export</button>` : ""}</div>`;
 }
 
@@ -297,8 +319,8 @@ function messageTop(m) {
 function conversation(d, c, locked) {
   return h`<section class="conversation"><div class="section-label"><h3>Conversation</h3></div><div class="contact-card"><span class="avatar pale">${c ? c.initials : "?"}</span><div><strong>${c ? c.contact || c.name : d.sender_name || d.sender || "Unknown sender"}</strong><span>${c ? c.name : "Account confirmation needed"}</span></div><span class="channel-icon ${d.channel}">${icon(d.channel)}</span></div>
     <div class="messages">${d.messages.map((m) => h`<div class="message ${m.direction === "out" ? "outgoing" : ""}"><div class="message-top">${messageTop(m)}</div><p dir="auto">${m.text}</p>${m.status === "failed" ? h`<p class="empty-line">Not sent: ${m.error || "the channel refused the message"}</p>` : ""}</div>`)}</div>
-    ${!locked ? h`<div class="conversation-actions">${has(d, "send_clarification") ? h`<button class="btn" data-action="clarify">${icon("email")} Ask for clarification</button>` : ""}${d.awaiting_reply ? h`<div class="waiting-note">${icon("clock")} Awaiting the customer’s reply</div>` : ""}${has(d, "check_for_reply") ? h`<button class="btn mint-btn" data-action="checkreply">Check for reply</button>` : ""}${has(d, "send_reply") ? h`<button class="text-btn" data-action="compose">Write a reply</button>` : ""}</div>` : ""}
-    <details class="timeline"><summary>Request history <span>${d.events.length}</span></summary><ol>${d.events.map((e) => h`<li><time>${clock(e.at)}</time><span>${e.label}</span></li>`)}</ol></details>
+    ${!locked ? h`<div class="conversation-actions">${has(d, "send_clarification") ? h`<button class="btn" data-action="clarify">${icon("email")} Ask for clarification</button>` : ""}${d.status === "waiting" ? h`<div class="waiting-note">${icon("clock")} Awaiting the customer’s reply</div>` : d.awaiting_reply ? h`<div class="waiting-note">${icon("clock")} Their next message continues this request</div>` : ""}${has(d, "mark_answered") ? h`<button class="text-btn" data-action="answered">Customer answered another way</button>` : ""}${has(d, "check_for_reply") ? h`<button class="btn mint-btn" data-action="checkreply">Check for reply</button>` : ""}${has(d, "send_reply") ? h`<button class="text-btn" data-action="compose">Write a reply</button>` : ""}</div>` : ""}
+    <details class="timeline"><summary>Request history <span>${d.events.length}</span></summary><ol>${d.events.map((e) => h`<li><time>${clock(e.at)}</time><span>${e.label}${actorTag(e)}</span></li>`)}</ol></details>
     <label class="internal-note">Internal note<textarea id="note" placeholder="Add context for your colleague…" ${has(d, "edit_notes") ? "" : trustedAttr("readonly")}>${st.drafts[`note:${d.id}`] ?? d.notes}</textarea></label></section>`;
 }
 
@@ -315,10 +337,20 @@ function draft(d, c, locked) {
     ${has(d, "add_line") ? h`<button class="btn add-line" data-action="addline">${icon("plus")} Add order line</button>` : ""}
     <div class="order-total"><span>Order total <small>Before tax · no delivery charges</small></span><strong>${money(d.total)}</strong></div>
     ${!locked ? h`<div class="review-status ${blocked.length ? "" : "clear"}">${icon(blocked.length ? "alert" : "check")}<div><strong>${checks.length ? `${checks.length} ${checks.length === 1 ? "check" : "checks"} before this order can proceed` : blocked.length ? "Confirm the order lines" : "All lines checked"}</strong><span>${checks.length ? checks[0] : "Review the source, products, quantities and price list."}</span></div></div>
-    ${has(d, "review_all") ? h`<button class="btn full" data-action="reviewall">${icon("check")} Review all clear lines</button>` : ""}
+    ${has(d, "review_all") ? h`<button class="btn full" data-action="reviewall">${icon("check")} ${reviewAllLabel(d)}</button>` : ""}
     <label class="approval"><input id="approve" type="checkbox" ${d.approved ? trustedAttr("checked") : ""} ${has(d, "approve") || has(d, "unapprove") ? "" : trustedAttr("disabled")}><span>I have reviewed this order and approve its ERP handoff.</span></label>
     <div class="draft-footer">${has(d, "hold") ? h`<button class="text-btn" data-action="hold">Put on hold</button>` : has(d, "reopen") ? h`<button class="text-btn" data-action="reopen">Reopen request</button>` : h`<span></span>`}<button class="btn dark" data-action="handoff" ${has(d, "handoff") ? "" : trustedAttr("disabled")}>${d.handoff_label} ${icon("arrow")}</button></div>` : ""}
     </section>`;
+}
+
+function reviewAllLabel(d) {
+  const skipped = d.lines.filter((l) => !l.reviewed && l.individual_review).length;
+  if (!skipped) return "Review all clear lines";
+  return `Review all clear lines (${skipped} ${skipped === 1 ? "line needs its" : "lines need their"} own review)`;
+}
+
+function aiTag(on, text = "AI note") {
+  return on ? h`<span class="ai-tag" title="Written by the AI draft: check it against the message">${text}</span>` : "";
 }
 
 function draftNote(d) {
@@ -327,6 +359,9 @@ function draftNote(d) {
   }
   if (d.drafting === "failed") {
     return h`<div class="drafting-note">${icon("alert")} The AI draft failed. Re-run it, or add the lines by hand.</div>`;
+  }
+  if (d.drafting === "rate_limited") {
+    return h`<div class="drafting-note">${icon("alert")} This sender sent more messages in the last hour than the order desk drafts automatically, so no AI draft was run. Re-run it, or add the lines by hand.</div>`;
   }
   if (d.drafting === "unavailable") {
     return h`<div class="drafting-note">${icon("alert")} No AI model is configured. Add the order lines by hand.</div>`;
@@ -341,10 +376,10 @@ function lineCard(d, l, idx, locked) {
   const unitBase = (l.units.find((u) => u.name === l.unit) || {}).base_units;
   const can = (name) => l.actions.includes(name);
   const pickable = !locked && can("pick_product");
-  return h`<article class="line-card ${l.reviewed ? "reviewed" : ""} ${blocks.length && !locked ? "needs-check" : ""}"><div class="line-title"><span class="line-number">${String(idx + 1).padStart(2, "0")}</span><div><strong>${p ? p.name : "Unmatched request"}</strong><span class="mono">${p ? p.sku : "No catalog match"}</span></div>${l.reviewed ? h`<span class="review-tick" title="Line reviewed">${icon("check")}</span>` : ""}</div>
+  return h`<article class="line-card ${l.reviewed ? "reviewed" : ""} ${blocks.length && !locked ? "needs-check" : ""}"><div class="line-title"><span class="line-number">${String(idx + 1).padStart(2, "0")}</span><div><strong>${p ? p.name : "Unmatched request"}</strong><span class="mono">${p ? p.sku : "No catalog match"}</span></div>${!l.reviewed && !locked && l.individual_review ? h`<span class="line-tag" title="Review all skips this line">Review on its own</span>` : ""}${l.reviewed ? h`<span class="review-tick" title="Line reviewed">${icon("check")}</span>` : ""}</div>
     ${l.source ? h`<div class="source-quote"><span>FROM MESSAGE</span><q dir="auto">${l.source}</q></div>` : ""}
-    ${pickable && !l.sku_confirmed && l.candidates.length ? h`<div class="candidate-picker"><p>${l.reason}</p>${l.candidates.map((x) => h`<button class="candidate ${l.sku === x.sku ? "suggested" : ""}" data-action="product" data-line="${l.id}" data-value="${x.sku}"><span>${x.name}<small>${x.sku}${unitSummary(x.units) ? ` · ${unitSummary(x.units)}` : ""}</small></span><span>${l.sku === x.sku ? "Suggested" : "Select"}</span></button>`)}</div>` : ""}
-    ${!p && !locked ? h`<div class="unsupported"><p>${l.reason || "Select a product only after confirming the request."}</p>${pickable ? h`<div class="line-fields"><label>Product<select id="pickproduct-${l.id}" data-field="pickproduct" data-line="${l.id}" aria-label="Choose a product for line ${idx + 1}"><option value="">Choose a product…</option>${st.products.map((x) => h`<option value="${x.sku}">${x.sku} · ${x.name}</option>`)}</select></label></div>` : ""}${has(d, "send_reply") ? h`<button class="btn" data-action="compose">Clarify unsupported item</button>` : ""}</div>` : ""}
+    ${pickable && !l.sku_confirmed && l.candidates.length ? h`<div class="candidate-picker"><p>${aiTag(l.reason_is_ai)}${l.reason}</p>${l.candidates.map((x) => h`<button class="candidate ${l.sku === x.sku ? "suggested" : ""}" data-action="product" data-line="${l.id}" data-value="${x.sku}"><span>${x.name}<small>${x.sku}${unitSummary(x.units) ? ` · ${unitSummary(x.units)}` : ""}</small></span><span>${l.sku === x.sku ? "Suggested" : "Select"}</span></button>`)}</div>` : ""}
+    ${!p && !locked ? h`<div class="unsupported"><p>${l.reason ? h`${aiTag(l.reason_is_ai)}${l.reason}` : "Select a product only after confirming the request."}</p>${pickable ? h`<div class="line-fields"><label>Product<select id="pickproduct-${l.id}" data-field="pickproduct" data-line="${l.id}" aria-label="Choose a product for line ${idx + 1}"><option value="">Choose a product…</option>${st.products.map((x) => h`<option value="${x.sku}">${x.sku} · ${x.name}</option>`)}</select></label></div>` : ""}${has(d, "send_reply") ? h`<button class="btn" data-action="compose">Clarify unsupported item</button>` : ""}</div>` : ""}
     ${p ? h`<div class="line-fields"><label>Quantity<input id="qty-${l.id}" class="qty-input" data-field="qty" data-line="${l.id}" type="number" min="1" max="${st.app ? st.app.max_line_qty : 1000}" step="1" value="${l.qty ?? ""}" placeholder="?" ${can("set_quantity") ? "" : trustedAttr("disabled")}></label><label>Selling unit<select id="unit-${l.id}" data-field="unit" data-line="${l.id}" aria-label="Selling unit for line ${idx + 1}" ${can("set_unit") ? "" : trustedAttr("disabled")}>${unitOptions(l)}</select></label><div class="line-amount"><small>Line total</small><strong>${money(l.amount)}</strong></div></div>
     <div class="conversion">${num(l.base_qty)} ${baseName} <span>·</span> ${unitBase ? `${num(unitBase)} per ${l.unit}` : l.unit} <span>·</span> ${l.unit_price === null ? "no price" : `${money(l.unit_price)} / ${baseName.replace(/s$/, "")}`}</div>
     ${!locked ? h`<div class="stock-row ${l.short ? "stock-low" : ""}">${icon("box")} ${num(l.stock)} ${baseName} available ${can("substitute") ? h`<button class="text-btn" data-action="substitute" data-line="${l.id}">Review substitute ${icon("arrow")}</button>` : ""}</div>` : ""}` : ""}
@@ -388,8 +423,13 @@ function submittedView() {
   return h`${pageHead("Submitted orders", "")}<div class="records">${rows.length ? rows.map((r) => h`<button class="record-row" data-action="select" data-value="${r.id}"><span class="record-icon">${icon("check")}</span><div><strong>${r.erp_order_number}</strong><span>${r.customer ? r.customer.name : "Unrecognized customer"} · ${r.id}</span></div><span>${money(r.submitted_total)}</span>${icon("arrow")}</button>`) : h`<div class="empty">${icon("box")}<h2>Your submitted orders will appear here.</h2><p>Review a request in the shared inbox and create an ERP order.</p><button class="btn dark" data-action="view" data-value="inbox">Open shared inbox ${icon("arrow")}</button></div>`}</div>`;
 }
 
+// Who caused an event: the clerk's username or "system"; older events have none.
+function actorTag(e) {
+  return e.actor ? h`<small class="event-actor">${e.actor}</small>` : "";
+}
+
 function activityView() {
-  return h`${pageHead("Activity", "")}<div class="activity-list">${st.activity.length ? st.activity.map((e) => h`<div><span class="activity-dot"></span><time>${clock(e.at)}</time><p>${e.label}</p></div>`) : h`<div><p>No activity yet.</p></div>`}</div>`;
+  return h`${pageHead("Activity", "")}<div class="activity-list">${st.activity.length ? st.activity.map((e) => h`<div><span class="activity-dot"></span><time>${clock(e.at)}</time><p>${e.label}${actorTag(e)}</p></div>`) : h`<div><p>No activity yet.</p></div>`}</div>`;
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -435,7 +475,7 @@ function showBranding() {
   const b = st.brand;
   dialog("Branding", h`<form id="brand-form" class="form-grid" data-form="brand"><p class="modal-intro">Set the name, tagline, logo and colours shown across the order desk and the login page.</p>
     <div class="form-row"><label>Name<input type="text" name="name" maxlength="60" required value="${b.name}" autofocus></label><label>Tagline<input type="text" name="tagline" maxlength="80" value="${b.tagline}"></label></div>
-    <div><strong>Colours</strong><div class="color-grid">${Object.entries(b.colors).map(([key, value]) => h`<label>${/* colour pickers need #rrggbb */ ""}<input type="color" name="color:${key}" value="${expandHex(value)}" aria-label="${titleCase(key)}"><span>${titleCase(key)}</span></label>`)}</div></div>
+    <div><strong>Colours</strong><div class="color-grid">${Object.entries(b.colors).map(([key, value]) => h`<label><input type="color" name="color:${key}" value="${expandHex(value)}" aria-label="${titleCase(key)}"><span>${titleCase(key)}</span></label>`)}</div></div>
     <div id="brand-error" class="form-error" role="alert"></div></form>
     <div class="logo-row"><img src="${b.logo_url}" alt="Current logo"><div><label for="logo-file"><strong>Logo</strong></label><input id="logo-file" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml"><small>PNG, JPEG, WebP or SVG, up to 1 MB. SVG files are sanitised.</small></div><button class="btn" data-action="uploadlogo">Upload logo</button></div>`,
   h`<button class="btn" data-action="resetbrand">Reset to default</button><button class="btn" data-action="close">Close</button><button class="btn dark" type="submit" form="brand-form">Save branding</button>`);
@@ -456,12 +496,18 @@ function showSubstitute(d, l) {
 
 function showDuplicate(d) {
   const dup = d.duplicate;
-  const side = (x, label) => h`<div><span class="eyebrow">${x.id} · ${channelLabels[x.channel] || x.channel}</span><p dir="auto">${x.text}</p></div>`;
-  dialog("One request, two channels", h`<p class="modal-intro">A reference already seen on another channel points to ${dup.of}. Compare before linking these conversations.</p><div class="compare-grid">${side(dup.this)}${dup.original ? side(dup.original) : h`<div><span class="eyebrow">${dup.of}</span><p>The original request is no longer available.</p></div>`}</div><div class="info-box">Linking retains this source on the original request and prevents a second order.</div>`, h`<button class="btn" data-action="distinct">Keep as a separate order</button><button class="btn dark" data-action="linkduplicate">Link to ${dup.of}</button>`);
+  const who = (x) => {
+    const sender = x.sender_name ? `${x.sender_name} · ${x.sender}` : x.sender || "Unknown sender";
+    return h`<dl class="compare-who"><div><dt>From</dt><dd>${sender}</dd></div><div><dt>Account</dt><dd>${x.customer ? x.customer.name : "Not confirmed"}</dd></div></dl>`;
+  };
+  const side = (x) => h`<div><span class="eyebrow">${x.id} · ${channelLabels[x.channel] || x.channel}</span>${who(x)}<p dir="auto">${x.text}</p></div>`;
+  const canLink = has(d, "link_duplicate");
+  const note = canLink ? h`<div class="info-box">Linking retains this source on the original request and prevents a second order.</div>` : dup.link_blocked ? h`<div class="info-box"><strong>These requests cannot be linked.</strong> ${dup.link_blocked}</div>` : "";
+  dialog("One request, two channels", h`<p class="modal-intro">A reference already seen on another channel points to ${dup.of}. Compare before linking these conversations.</p><div class="compare-grid">${side(dup.this)}${dup.original ? side(dup.original) : h`<div><span class="eyebrow">${dup.of}</span><p>The original request is no longer available.</p></div>`}</div>${note}`, h`${has(d, "keep_separate") ? h`<button class="btn" data-action="distinct">Keep as a separate order</button>` : h`<button class="btn" data-action="close">Close</button>`}${canLink ? h`<button class="btn dark" data-action="linkduplicate">Link to ${dup.of}</button>` : ""}`);
 }
 
 function showHandoff(d) {
-  dialog("Create the ERP order", h`<div class="handoff-summary"><span class="record-icon">${icon("box")}</span><div><strong>${d.customer ? d.customer.name : ""}</strong><span>${d.id} · ${d.lines.length} reviewed ${d.lines.length === 1 ? "line" : "lines"}</span></div><strong>${money(d.total)}</strong></div><p>Create the sales order and record its ERP reference. The order number is sent back to the customer on the same thread.</p>`, h`<button class="btn" data-action="close">Back to review</button><button class="btn dark" data-action="submit">${d.handoff_label === "Retry handoff" ? "Retry handoff" : "Create order"} ${icon("arrow")}</button>`);
+  dialog("Create the ERP order", h`<div class="handoff-summary"><span class="record-icon">${icon("box")}</span><div><strong>${d.customer ? d.customer.name : ""}</strong><span>${d.id} · ${d.lines.length} reviewed ${d.lines.length === 1 ? "line" : "lines"}</span></div><strong>${money(d.total)}</strong></div>${d.create_unresolved ? h`<p>The last attempt got no answer from the ERP. The order desk first asks the ERP for this order and creates it only if the ERP shows none, so it is not created twice.</p>` : h`<p>Create the sales order and record its ERP reference. The order number is sent back to the customer on the same thread.</p>`}`, h`<button class="btn" data-action="close">Back to review</button><button class="btn dark" data-action="submit">${d.handoff_label === "Retry handoff" ? "Retry handoff" : "Create order"} ${icon("arrow")}</button>`);
 }
 
 function showAddLine(d) {
@@ -473,8 +519,12 @@ function unitChoices(product) {
   return Object.keys(product.units).map((n) => h`<option>${n}</option>`);
 }
 
-function showCompose(d, title, intro, text, action, label) {
-  dialog(title, h`<p class="modal-intro">${intro}</p><label class="compose-label">Message<textarea id="compose-text" rows="5" placeholder="Write your reply…" dir="auto" autofocus>${text}</textarea></label>`, h`<button class="btn" data-action="close">Cancel</button><button class="btn dark" data-action="${action}">${label}</button>`);
+function showCompose(d, title, intro, text, action, label, tag = "") {
+  dialog(title, h`<p class="modal-intro">${intro}</p>${tag}<label class="compose-label">Message<textarea id="compose-text" rows="5" placeholder="Write your reply…" dir="auto" autofocus>${text}</textarea></label>`, h`<button class="btn" data-action="close">Cancel</button><button class="btn dark" data-action="${action}">${label}</button>`);
+}
+
+function showAnswered() {
+  dialog("Customer answered another way", h`<form id="answered-form" class="form-grid" data-form="answered"><p class="modal-intro">Record how the customer answered (by phone, in person) so the request stops waiting for a reply on the thread. Approve the order again after updating it.</p><label class="compose-label">Note<textarea name="note" rows="3" maxlength="300" required placeholder="For example: called back and confirmed the quantities" dir="auto" autofocus></textarea></label><div id="answered-error" class="form-error" role="alert"></div></form>`, h`<button class="btn" data-action="close">Cancel</button><button class="btn dark" type="submit" form="answered-form">Save note</button>`);
 }
 
 function showAbout() {
@@ -517,10 +567,10 @@ const handlers = {
     const input = document.getElementById("logo-file");
     const file = input && input.files[0];
     const err = document.getElementById("brand-error");
-    if (!file) { if (err) err.textContent = "Choose a logo file first."; return "skip"; }
-    const brand = await attempt(() => upload("/api/brand/logo", file), { reload: false });
+    const showError = (message) => { if (err) err.textContent = message; };
+    if (!file) { showError("Choose a logo file first."); return "skip"; }
+    const brand = await attempt(() => upload("/api/brand/logo", file), { reload: false, onError: showError });
     if (brand) { applyBrand(brand); showBranding(); toast("Logo uploaded."); }
-    else if (err) err.textContent = document.getElementById("toast").textContent;
     return "skip";
   },
   resetbrand() { confirmDialog("Reset branding?", "Name, tagline, colours and logo return to the defaults.", "Reset to default", "resetbrandconfirm"); return "skip"; },
@@ -576,7 +626,7 @@ const handlers = {
   async hold() { await doAction(`${base()}/hold`); return "skip"; },
   async reopen() { await doAction(`${base()}/reopen`); return "skip"; },
   addline() { showAddLine(st.detail); return "skip"; },
-  clarify() { showCompose(st.detail, "Clarify the request", `Clarification for ${st.detail.customer ? st.detail.customer.contact || st.detail.customer.name : "this customer"}. Edit it before sending if needed.`, st.detail.suggested_clarification, "sendclarification", "Send clarification"); return "skip"; },
+  clarify() { showCompose(st.detail, "Clarify the request", `Clarification for ${st.detail.customer ? st.detail.customer.contact || st.detail.customer.name : "this customer"}. Edit it before sending if needed.`, st.detail.suggested_clarification, "sendclarification", "Send clarification", st.detail.clarification_is_ai ? h`<p class="compose-tag">${aiTag(true, "AI-suggested")} Written by the AI draft. Read it before sending.</p>` : ""); return "skip"; },
   async sendclarification() {
     const text = document.getElementById("compose-text").value.trim();
     closeDialog();
@@ -619,6 +669,14 @@ const handlers = {
     }
     return "skip";
   },
+  answered() { showAnswered(); return "skip"; },
+  reconcilenone() { confirmDialog("No valid ERP order exists?", "Use this only after checking the ERP: no order for this request is live there (any were cancelled). The request opens again under a new reference and must be reviewed and approved again.", "Reopen the request", "reconcilenoneconfirm"); return "skip"; },
+  async reconcilenoneconfirm() {
+    closeDialog();
+    const d = await doAction(`${base()}/resolve-reconciliation`, { erp_order_number: null }, "Request reopened under a new reference. Review and approve it again.");
+    if (d) delete st.drafts[`reconcile:${d.id}`];
+    return "skip";
+  },
   async retryconfirmation() { await doAction(`${base()}/confirmation/retry`, undefined, "Confirmation sent."); return "skip"; },
   async export() {
     const d = st.detail;
@@ -642,7 +700,7 @@ const handlers = {
   },
 };
 
-const NO_RENDER = new Set(["close", "about", "branding", "reset", "resetbrand", "clarify", "compose", "addline", "substitute", "duplicate", "handoff", "connections", "logout", "uploadlogo", "select", "export"]);
+const NO_RENDER = new Set(["close", "about", "branding", "reset", "resetbrand", "clarify", "compose", "addline", "substitute", "duplicate", "handoff", "connections", "logout", "uploadlogo", "select", "export", "answered", "reconcilenone"]);
 
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-action]");
@@ -670,9 +728,27 @@ document.addEventListener("submit", async (e) => {
     for (const [key, value] of data.entries()) if (key.startsWith("color:")) colors[key.slice(6)] = value;
     const err = document.getElementById("brand-error");
     err.textContent = "";
-    const brand = await attempt(() => post("/api/brand", { name: data.get("name"), tagline: data.get("tagline"), colors }), { reload: false });
+    const brand = await attempt(() => post("/api/brand", { name: data.get("name"), tagline: data.get("tagline"), colors }), {
+      reload: false,
+      onError: (message) => { err.textContent = message; },
+    });
     if (brand) { applyBrand(brand); closeDialog(); toast("Branding saved."); }
-    else err.textContent = document.getElementById("toast").textContent;
+  } else if (kind === "answered") {
+    const note = String(new FormData(form).get("note") || "").trim();
+    const err = document.getElementById("answered-error");
+    if (!note) { err.textContent = "Write a short note of the answer."; return; }
+    const d = await attempt(async () => {
+      const result = await post(`${base()}/answered`, { note });
+      await applyDetail(result);
+      return result;
+    }, { onError: (message) => { err.textContent = message; } });
+    if (d) { closeDialog(); toast("Answer recorded. Update the order and approve it again."); }
+    render();
+  } else if (kind === "reconcile") {
+    const number = String(new FormData(form).get("number") || "").trim();
+    if (!number) { toast("Enter the ERP order number."); return; }
+    const d = await doAction(`${base()}/resolve-reconciliation`, { erp_order_number: number }, `${number} recorded as this request's ERP order. Send the confirmation when ready.`);
+    if (d) delete st.drafts[`reconcile:${d.id}`];
   } else if (kind === "addline") {
     const data = new FormData(form);
     const qty = data.get("qty");
@@ -695,6 +771,8 @@ document.addEventListener("input", (e) => {
     st.drafts[`note:${st.selected}`] = el.value;
   } else if (el.id === "owner" && st.selected) {
     st.drafts[`owner:${st.selected}`] = el.value;
+  } else if (el.id === "reconcile-number" && st.selected) {
+    st.drafts[`reconcile:${st.selected}`] = el.value;
   }
 });
 
@@ -743,23 +821,48 @@ document.addEventListener("change", async (e) => {
 
 // ---------------------------------------------------------------- polling
 
-setInterval(async () => {
-  if (polling || document.hidden || st.busy) return;
-  const d = st.detail;
-  const listPending = st.list.items.some((r) => r.drafting === "pending");
-  if (!(d && d.drafting === "pending") && !listPending) return;
-  polling = true;
-  try {
-    const before = JSON.stringify([st.detail, st.list]);
-    if (d && d.drafting === "pending") await loadDetail(d.id, { quiet: true });
-    if (listPending || (d && d.drafting === "pending")) await loadList();
-    if (JSON.stringify([st.detail, st.list]) !== before) render();
-  } catch {
-    /* try again on the next tick */
-  } finally {
-    polling = false;
+// Polls only while drafts are pending and the tab is visible. The delay grows from POLL_MS to
+// POLL_MAX_MS while nothing changes and resets on any user action or when the tab returns.
+let pollDelay = POLL_MS;
+let pollTimer;
+
+function resetPolling() {
+  pollDelay = POLL_MS;
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollOnce, pollDelay);
+}
+
+async function pollOnce() {
+  let changed = false;
+  if (!polling && !document.hidden && !st.busy) {
+    const d = st.detail;
+    const listPending = st.list.items.some((r) => r.drafting === "pending");
+    if ((d && d.drafting === "pending") || listPending) {
+      polling = true;
+      try {
+        const before = JSON.stringify([st.detail, st.list]);
+        if (d && d.drafting === "pending") await loadDetail(d.id, { quiet: true });
+        await loadList();
+        if (JSON.stringify([st.detail, st.list]) !== before) {
+          changed = true;
+          render();
+        }
+      } catch {
+        /* try again on the next tick */
+      } finally {
+        polling = false;
+      }
+    }
   }
-}, POLL_MS);
+  pollDelay = changed ? POLL_MS : Math.min(pollDelay * 1.5, POLL_MAX_MS);
+  pollTimer = setTimeout(pollOnce, pollDelay);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) resetPolling();
+});
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, resetPolling, { passive: true });
+resetPolling();
 
 // ---------------------------------------------------------------- start
 

@@ -14,7 +14,13 @@ from typing import Any
 from sqlalchemy import JSON, Engine, Integer, String, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from order_desk.connectors.base import ErpRejected, ErpUnavailable
+from order_desk.connectors.base import (
+    ErpAmbiguous,
+    ErpRejected,
+    ErpUnavailable,
+    FoundLine,
+    FoundOrder,
+)
 from order_desk.domain import Customer, ErpOrder, ErpOrderRequest, Product
 from order_desk.rules import price_with_factor
 from order_desk.store.types import DecimalText, UtcDateTime
@@ -153,16 +159,26 @@ class SimulatedErp:
                 for r in rows
             }
 
-    def find_order(self, reference: str) -> ErpOrder | None:
+    def find_order(self, reference: str) -> FoundOrder | None:
         with self._sessions() as s:
-            row = s.scalars(
-                select(SimOrder).where(SimOrder.reference == reference).order_by(SimOrder.number)
-            ).first()
-            return (
-                ErpOrder(number=row.number, reference=row.reference, total=Decimal(row.total))
-                if row
-                else None
+            rows = list(
+                s.scalars(
+                    select(SimOrder)
+                    .where(SimOrder.reference == reference)
+                    .order_by(SimOrder.number)
+                )
             )
+        if len(rows) > 1:
+            raise ErpAmbiguous(reference, [r.number for r in rows])
+        if not rows:
+            return None
+        row = rows[0]
+        return FoundOrder(
+            number=row.number,
+            reference=row.reference,
+            total=Decimal(row.total),
+            lines=[FoundLine(x["sku"], Decimal(x["base_qty"])) for x in row.lines],
+        )
 
     def create_order(self, order: ErpOrderRequest) -> ErpOrder:
         with self._sessions() as s:

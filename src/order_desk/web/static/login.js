@@ -1,8 +1,10 @@
+import { request } from "./api.js";
+
 const $ = (id) => document.getElementById(id);
 
 async function loadBrand() {
   try {
-    const res = await fetch("/brand.json");
+    const res = await request("/brand.json");
     if (!res.ok) return;
     const brand = await res.json();
     $("brand-name").textContent = brand.name;
@@ -19,9 +21,9 @@ $("form").addEventListener("submit", async (event) => {
   const data = Object.fromEntries(new FormData(event.target));
   $("error").textContent = "";
   try {
-    const res = await fetch("/login", {
+    const res = await request("/login", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Requested-With": "order-desk" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
     if (res.ok) location.href = "/";

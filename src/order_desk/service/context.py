@@ -16,8 +16,19 @@ from order_desk.store.tables import RequestRow
 READ_ONLY = "This request is read-only after handoff or linking."
 LOCKED_STATUSES = ("submitted", "linked")
 RUNNING_EDIT = "The ERP handoff of this request is running. Try again in a moment."
-# A handoff claim older than this is left over from a crashed attempt.
-HANDOFF_CLAIM_TIMEOUT = timedelta(minutes=5)
+UNRESOLVED_EDIT = (
+    "The ERP may already hold this order: the last create call went unanswered. Nothing on "
+    "this request can change until a retry of the handoff finds the order or confirms there "
+    "is none."
+)
+RECONCILE_EDIT = "This request waits for reconciliation with the ERP: {reason}"
+# A handoff claim older than this is left over from a crashed attempt. It must be well above
+# HANDOFF_DEADLINE plus the longest create call, so a live handoff never loses its claim; the
+# claim token catches the rare one that does (a process paused for minutes).
+HANDOFF_CLAIM_TIMEOUT = timedelta(minutes=15)
+# A handoff that has used this much of its claim before the create call stops without
+# sending it, leaving the rest of the claim for the create call itself.
+HANDOFF_DEADLINE = timedelta(minutes=3)
 
 
 @dataclass
@@ -62,18 +73,40 @@ def get_row(session: Session, request_id: str, *, lock: bool = False) -> Request
     return row
 
 
-def claim_live(row: RequestRow, now: datetime) -> bool:
-    """Whether a handoff of this request is talking to the ERP right now."""
+def claim_held(row: RequestRow, now: datetime) -> bool:
+    """Whether a handoff of this request holds the claim and is talking to the ERP."""
     claimed = row.handoff_claimed_at
     return bool(claimed and now - claimed < HANDOFF_CLAIM_TIMEOUT)
 
 
+def create_unresolved(row: RequestRow) -> bool:
+    """Whether the ERP may hold an order for this request that the order desk has not
+    recorded: a create call whose outcome is unknown, or an order waiting to be reconciled."""
+    return row.create_unanswered_at is not None or bool(row.reconcile)
+
+
+def claim_live(row: RequestRow, now: datetime) -> bool:
+    """Whether the approved order may be turning into an ERP order right now: a handoff
+    holds the claim, or a create call's outcome is not known yet. Intake and drafting treat
+    both alike: a message is kept on the request and its draft waits, and the handoff opens
+    a follow-up request for it if the order turns out to exist."""
+    return claim_held(row, now) or create_unresolved(row)
+
+
 def ensure_editable(row: RequestRow, now: datetime) -> None:
-    """`now` is `deps.clock()`, so the claim timeout follows the same clock as the claim."""
+    """`now` is `deps.clock()`, so the claim timeout follows the same clock as the claim.
+
+    While a create call's outcome is unknown, nothing that changes the order may run (edits,
+    re-drafting, hold, linking, refreshing): if the ERP holds the order, the order desk must
+    record exactly what was sent. Only a retry of the handoff resolves it."""
     if row.status in LOCKED_STATUSES:
         raise Blocked(READ_ONLY)
-    if claim_live(row, now):
+    if claim_held(row, now):
         raise Blocked(RUNNING_EDIT)
+    if row.reconcile:
+        raise Blocked(RECONCILE_EDIT.format(reason=row.reconcile))
+    if row.create_unanswered_at is not None:
+        raise Blocked(UNRESOLVED_EDIT)
 
 
 def _gate_args(ctx: Ctx, deps: Deps) -> dict:

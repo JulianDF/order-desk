@@ -25,7 +25,7 @@ from order_desk.service.deps import run_now
 DEMO_DIR = Path(__file__).resolve().parents[2] / "demo"
 SECRET = "form-secret"
 TEXT = "Two cartons of item A please"
-BASE = {"admin_password": "s3cret-pass", "secret_key": "k"}
+BASE = {"admin_password": "s3cret-pass-long", "secret_key": "k" * 32}
 
 
 def settings(tmp_path, **kw) -> Settings:
@@ -43,6 +43,8 @@ def _erp() -> FakeErp:
 
 
 def _app(tmp_path, **kw):
+    # The test signs the body alone; timestamped signatures are covered with the connector.
+    kw = {"webform_require_timestamp": False, **kw}
     s = settings(tmp_path, erp_provider="priority", webform_secret=SECRET, **kw)
     channels = make_channels(s)
     connectors = Connectors(
@@ -57,7 +59,9 @@ def _app(tmp_path, **kw):
 
 def _login(client):
     assert (
-        client.post("/login", json={"username": "admin", "password": "s3cret-pass"}).status_code
+        client.post(
+            "/login", json={"username": "admin", "password": BASE["admin_password"]}
+        ).status_code
         == 200
     )
 
@@ -193,3 +197,78 @@ def test_startup_sync_fails_soft(tmp_path):
         assert client.post("/api/catalog/sync").status_code == 502
         erp.unavailable = False
         assert client.post("/api/catalog/sync").json()["total"] == 1
+
+
+def test_priority_options_are_mapped_from_settings(tmp_path):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    erp = make_erp(
+        settings(
+            tmp_path,
+            erp_provider="priority",
+            priority_base_url="https://erp.test/odata/Priority/tabula.ini/demo",
+            priority_token="t",
+            priority_order_stock_lag_hours=48,
+            priority_timezone="Asia/Jerusalem",
+            priority_stock_key="WARHSNAME, LOCNAME",
+        )
+    )
+    assert erp.order_stock_lag == timedelta(hours=48)
+    assert erp._timezone == ZoneInfo("Asia/Jerusalem")
+    assert erp._stock_key == ("WARHSNAME", "LOCNAME")
+
+
+def test_priority_defaults_when_the_options_are_empty(tmp_path):
+    from datetime import timedelta
+
+    erp = make_erp(
+        Settings(
+            _env_file=None,
+            data_dir=str(tmp_path),
+            erp_provider="priority",
+            priority_base_url="https://erp.test/odata/Priority/tabula.ini/demo",
+            priority_token="t",
+            priority_order_stock_lag_hours="",
+            priority_timezone="",
+            priority_stock_key="",
+        )
+    )
+    assert erp.order_stock_lag == timedelta(hours=24)
+    assert erp._stock_key == ("WARHSNAME", "LOCNAME", "CUSTNAME")
+
+
+@pytest.mark.parametrize(
+    "option,value",
+    [("priority_timezone", "Mars/Olympus"), ("priority_order_stock_lag_hours", -1)],
+)
+def test_bad_priority_options_are_refused(tmp_path, option, value):
+    s = settings(
+        tmp_path,
+        erp_provider="priority",
+        priority_base_url="https://erp.test/odata/Priority/tabula.ini/demo",
+        priority_token="t",
+        **{option: value},
+    )
+    with pytest.raises(ConfigError, match=option.upper()):
+        make_erp(s)
+
+
+def test_llm_token_limit_param_reaches_the_openai_compatible_extractor(tmp_path):
+    from order_desk.connectors.factory import make_model
+
+    def model(param):
+        return make_model(
+            settings(
+                tmp_path,
+                llm_provider="openai_compatible",
+                llm_model="m",
+                llm_base_url="http://127.0.0.1:9/v1",
+                llm_token_limit_param=param,
+            )
+        )
+
+    assert model("max_completion_tokens").token_limit_param == "max_completion_tokens"
+    assert model("").token_limit_param in ("max_tokens", "max_completion_tokens")
+    with pytest.raises(ConfigError, match="token_limit_param"):
+        model("max_words")

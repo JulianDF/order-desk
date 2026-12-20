@@ -4,11 +4,11 @@ It recognises a thread by the text of a sample customer message. When the sample
 to the clarification is also in the thread, the sample line updates are applied, as a model
 reading the reply would. References are read from the message text, and the clarification
 question is written from what is still uncertain, so duplicate detection and the question
-come out of the same code paths a model's answer goes through.
+come out of the same code paths a model's answer goes through. References are found with the
+same scan the duplicate rule runs on every message (`rules.references`).
 """
 
 import copy
-import re
 from typing import Any
 
 from order_desk.extraction.base import (
@@ -18,8 +18,7 @@ from order_desk.extraction.base import (
     ExtractionError,
     ExtractionInput,
 )
-
-REFERENCE = re.compile(r"\b[A-Z]{1,5}-\d{3,}\b")
+from order_desk.rules.references import find_references, reference_key
 
 
 def _join(words: list[str]) -> str:
@@ -60,6 +59,8 @@ class RecordedExtractor:
             for update in reply["updates"]:
                 target = next(x for x in lines if x["id"] == update["id"])
                 target.update({k: v for k, v in update.items() if k != "id"})
+                if target.get("sku_confirmed"):
+                    target["candidates"] = []  # the customer's answer settled the product
         index = {x["id"]: i for i, x in enumerate(lines)}
         drafted = [
             DraftLine(
@@ -78,10 +79,11 @@ class RecordedExtractor:
         ]
         catalog = {e.sku: e for e in data.catalog}
         questions = [q for q in (_question(x, catalog) for x in drafted) if q]
-        references = sorted({ref for text in inbound for ref in REFERENCE.findall(text)})
+        own = reference_key(data.request_id)
+        references = sorted({ref for text in inbound for ref in find_references(text)})
         return Draft(
             lines=drafted,
             subject=recorded["subject"],
-            references=[r for r in references if r != data.request_id],
+            references=[r for r in references if reference_key(r) != own],
             clarification=("Hello. " + " ".join(questions)) if questions else "",
         )

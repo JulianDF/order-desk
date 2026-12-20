@@ -80,11 +80,19 @@ def test_message_during_handoff_then_interruption_also_ends_unapproved(make_deps
         raise ErpUnavailable("timeout")
 
     erp.create_order = create_order
+    clock = Clock()
+    deps.clock = clock
     with pytest.raises(UpstreamFailed):
         handoff.handoff(deps, rid)
     d = request_detail(deps, rid)
     assert d["approved"] is False and not d["lines"][0]["reviewed"]
-    assert d["lines"][0]["qty"] == 6
+    # The ERP may hold the order as sent, so the new draft waits until that is settled.
+    assert d["lines"][0]["qty"] == 4 and d["drafting"] == "pending"
+    clock.now += timedelta(seconds=121)
+    with pytest.raises(Blocked):
+        handoff.handoff(deps, rid)  # no order after the wait: not created, approval stays off
+    d = request_detail(deps, rid)
+    assert d["lines"][0]["qty"] == 6 and d["status"] == "open"
 
 
 def test_message_during_successful_handoff_opens_a_follow_up_request(make_deps, erp):
@@ -301,7 +309,7 @@ def test_claim_is_a_compare_and_set(make_deps):
         assert row.handoff_claimed_at is None
     from order_desk.service import context
 
-    real = context.claim_live
+    real = context.claim_held
     handoff_mod = handoff
 
     def stale_check(row, now):  # the check sees no claim, but the row has one
@@ -310,9 +318,9 @@ def test_claim_is_a_compare_and_set(make_deps):
     with deps.session() as s:
         s.get(RequestRow, rid).handoff_claimed_at = deps.clock()
         s.commit()
-    handoff_mod.claim_live = stale_check
+    handoff_mod.claim_held = stale_check
     try:
         with pytest.raises(Blocked, match="already running"):
             handoff.handoff(deps, rid)
     finally:
-        handoff_mod.claim_live = real
+        handoff_mod.claim_held = real

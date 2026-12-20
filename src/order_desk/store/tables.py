@@ -1,4 +1,5 @@
-"""Tables of the order desk. Created at startup with `Base.metadata.create_all`.
+"""Tables of the order desk. The schema is created and changed by the migrations in
+`order_desk.migrations`; a change here needs a new revision there.
 
 Catalog, customers and prices are a cache of what the ERP last answered, with the time it
 answered. The ERP stays the owner of that data.
@@ -8,7 +9,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from order_desk.db import Base
@@ -59,9 +69,21 @@ class RequestRow(Base):
     handoff_attempts: Mapped[int] = mapped_column(Integer, default=0)
     # Set while one handoff talks to the ERP, so a second one cannot run at the same time.
     handoff_claimed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
-    # Set when a create call to the ERP went unanswered: it may still take effect, so a
-    # retry only looks the order up until HANDOFF_RETRY_WAIT_SECONDS have passed.
+    # A random token written with the claim. The handoff records its outcome only where the
+    # token is still its own, so a handoff that outlived its claim cannot overwrite the one
+    # that took over.
+    handoff_claim_token: Mapped[str | None] = mapped_column(String(32))
+    # Set just before a create call is sent and cleared once its outcome is known. While it
+    # is set the ERP may hold the order, so the request is read-only and a retry only looks
+    # the order up until HANDOFF_RETRY_WAIT_SECONDS have passed.
     create_unanswered_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    # What the last create call sent (customer, lines as in `snapshot`, total), written
+    # before it was sent. An order found later by reference is compared with this.
+    sent_order: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # Why the request waits for a person to reconcile it with the ERP (an order found by
+    # reference that differs from what was sent, or several orders with one reference).
+    # Not empty: the request is read-only and handoff refuses until it is resolved.
+    reconcile: Mapped[str] = mapped_column(Text, default="")
     submitted_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     submitted_total: Mapped[Decimal | None] = mapped_column(DecimalText)
     # The order total the ERP reports for the order it holds (before tax), when it reports one.
@@ -138,6 +160,9 @@ class EventRow(Base):
     request_id: Mapped[str | None] = mapped_column(String(40), index=True)
     at: Mapped[datetime] = mapped_column(UtcDateTime, index=True)
     label: Mapped[str] = mapped_column(Text)
+    # Who caused the event: the clerk's username, "system" for automatic work (intake,
+    # drafting, startup sync), None for events recorded before this was kept.
+    actor: Mapped[str | None] = mapped_column(String(200))
 
 
 class ProductRow(Base):
@@ -165,6 +190,28 @@ class CustomerRow(Base):
     emails: Mapped[list[str]] = mapped_column(JSON, default=list)
     delivery: Mapped[str] = mapped_column(String(300), default="")
     read_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class CustomerContactRow(Base):
+    """A customer's phone number or email address in normalised form, so a sender is
+    recognised with an index lookup. Rebuilt from CustomerRow whenever customers are written.
+
+    kind "email": the address, lower case. kind "phone": E.164 digits without "+".
+    kind "national_phone": a number stored in national form (leading 0), its digits without
+    the leading zeros; its country is only known from the configured default country code
+    at lookup time, so it is kept apart from the international numbers.
+    """
+
+    __tablename__ = "customer_contacts"
+    # Also the index of the lookup by (kind, value).
+    __table_args__ = (UniqueConstraint("kind", "value", "customer_id"),)
+
+    pk: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    customer_id: Mapped[str] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20))
+    value: Mapped[str] = mapped_column(String(320))
 
 
 class PriceRow(Base):

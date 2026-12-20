@@ -5,7 +5,10 @@ The front end's only reference. Everything the UI shows is computed by the serve
 ## Conventions
 
 - Base path `/api`. JSON in, JSON out. Every `/api` endpoint needs the login session cookie (`order_desk_session`, set by `POST /login`). Without it the answer is `401 {"detail": "Not authenticated"}`.
-- Login and logout are outside `/api`: `POST /login` with `{"username": "...", "password": "..."}` answers `{"username": "admin"}` or `401`; `POST /logout` answers `{"ok": true}`. `GET /login` is the login page; `GET /` is the app page and redirects to `/login` (303) when not logged in.
+- Login and logout are outside `/api`: `POST /login` with `{"username": "...", "password": "..."}` (at most 200 and 1024 characters) answers `{"username": "admin"}` or `401`; `POST /logout` answers `{"ok": true}`. `GET /login` is the login page; `GET /` is the app page and redirects to `/login` (303) when not logged in.
+- After repeated failed logins from one address, `POST /login` answers `429 {"detail": "Too many failed logins. Try again later."}` with a `Retry-After` header (seconds) until the wait is over, whatever the password. The wait grows with each further failure, up to 30 seconds per user name; many failures from one address lock that address for a minute.
+- Every `POST`, `PUT`, `PATCH` and `DELETE` outside `/webhooks/` (the API, `/login`, `/logout`) must carry the header `X-Requested-With: order-desk`. Without it the answer is `403 {"detail": "Missing X-Requested-With header"}`. A request a browser marks as cross-site (`Sec-Fetch-Site` other than `same-origin`) or whose `Origin` is not the app's own (`PUBLIC_ORIGIN` when set, otherwise the `Host` header) is also refused with `403`.
+- Request bodies are limited: 64 KB for `/login`, `/logout` and the JSON API (`POST /api/brand` included), 1 MB for `/webhooks/...`. A larger body, declared or streamed, is refused with `413 {"detail": "Request body is too large"}`. `POST /api/brand/logo` has its own limit (below).
 - Every clerk action is a `POST` and answers with the updated request detail (the same shape as `GET /api/requests/{id}`), so the front end can replace what it shows with the response.
 - Money is a string with fixed decimals: amounts and totals have exactly 2 (`"881.00"`); unit prices per base unit have at least 3 (`"0.150"`), more only when the ERP gives more. A money field is `null` when there is no price (see "No price" below). Quantities are JSON numbers.
 - Times are ISO 8601 with a UTC offset (`"2026-12-17T07:18:00+00:00"`). Show them in the browser's local time. Messages and events are already in time order (oldest first); the activity feed is newest first.
@@ -13,7 +16,11 @@ The front end's only reference. Everything the UI shows is computed by the serve
   - `401` not logged in
   - `404` unknown request, line or connection
   - `409` the action is not allowed now (blocked by a rule or by the request's state)
+  - `403` missing `X-Requested-With` header or a cross-origin request (see above)
+  - `413` request body too large
+  - `415` wrong content type (brand endpoints, below)
   - `422` malformed input (wrong type, missing field, unknown customer or product)
+  - `429` too many failed logins (`POST /login` only, with `Retry-After`)
   - `502` the ERP or a channel failed or refused; whatever was recorded (status `error`, an event, a failed message) is already saved, so fetch the request again
 - In demo mode the `/api/demo/...` endpoints exist as well. Outside demo mode they answer `404`.
 
@@ -27,6 +34,7 @@ The front end's only reference. Everything the UI shows is computed by the serve
 | `waiting` | A message was sent to the customer and a reply is awaited |
 | `held` | Put on hold by the clerk |
 | `error` | The last ERP handoff was interrupted; a retry is safe |
+| `reconcile` | The ERP may hold an order that is not exactly the one approved, or several orders with this request's reference. `reconcile` gives the reason; nothing moves on until the clerk resolves it (`resolve_reconciliation`) |
 | `submitted` | The ERP order exists. Read-only |
 | `linked` | Linked to another request as a duplicate. Read-only |
 
@@ -38,6 +46,7 @@ The front end's only reference. Everything the UI shows is computed by the serve
 
 | Condition | `text` | `tone` |
 | --- | --- | --- |
+| `reconcile` is set (any status) | `Check ERP order` | `red` |
 | status `submitted` | the ERP order number, for example `SO-2084` | `green` |
 | status `linked` | `Linked duplicate` | `neutral` |
 | status `waiting` | `Awaiting reply` | `amber` |
@@ -50,11 +59,13 @@ The front end's only reference. Everything the UI shows is computed by the serve
 
 ### `drafting`
 
-`pending` (the AI draft has not run yet), `drafted`, `failed` (the model call failed; see the request's events), `unavailable` (no model is configured; the clerk adds lines by hand).
+`pending` (the AI draft has not run yet), `drafted`, `failed` (the model call failed; see the request's events), `unavailable` (no model is configured; the clerk adds lines by hand), `rate_limited` (the sender wrote more messages within the hour than `INBOUND_RATE_PER_SENDER` allows, so the message was stored but no draft was run; `redraft` runs it), `skipped` (the request was handed off or linked before its draft ran; nothing is left to draft). Only `pending` means a draft is still coming.
 
 ### `confirmation`
 
 `""` (not sent yet, or no ERP order yet), `sent`, `failed` (the ERP order exists; sending its number to the customer failed and can be retried with `retry_confirmation`). `retry_confirmation` is offered whenever an ERP order exists and the confirmation is not `sent`.
+
+`confirmation_uncertain` is `true` when an earlier attempt to send the confirmation got no clear answer from the channel (the message may have been delivered). Label the retry so the clerk knows a second copy may arrive, for example "Send again (may already have been delivered)".
 
 ### `erp_total` and `erp_total_differs`
 
@@ -108,9 +119,11 @@ The actions allowed right now. Show a control only when its name is listed.
 | `handoff` | `POST /requests/{id}/handoff` (label it with `handoff_label`) |
 | `export` | `GET /requests/{id}/export` (submitted only) |
 | `retry_confirmation` | `POST /requests/{id}/confirmation/retry` |
+| `mark_answered` | `POST /requests/{id}/answered` (listed while a reply is awaited: status `waiting` or `awaiting_reply`) |
+| `resolve_reconciliation` | `POST /requests/{id}/resolve-reconciliation` (listed only while `reconcile` is set, and then alone) |
 | `check_for_reply` | demo mode only: `POST /demo/requests/{id}/check-reply` |
 
-A `submitted` request lists only `export` (and `retry_confirmation` when `confirmation` is not `sent`); a `linked` request lists nothing. `send_reply` and `send_clarification` are left out when the request's channel cannot send (not configured or paused).
+A request with `reconcile` set lists only `resolve_reconciliation`. A request whose last create call went unanswered (`create_unresolved`) lists only `handoff`: it is read-only until a retry finds the order or confirms there is none, and the retry is offered even if the approval was withdrawn since (a customer message withdraws it). A `submitted` request lists only `export` (and `retry_confirmation` when `confirmation` is not `sent`); a `linked` request lists nothing. `review_all` skips lines with `individual_review`. `send_reply` and `send_clarification` are left out when the request's channel cannot send (not configured or paused).
 
 ### Line `actions`
 
@@ -199,6 +212,7 @@ The request detail. Example (a demo request, names replaced by placeholders, `li
   "notes": "",
   "drafting": "drafted",
   "suggested_clarification": "Hello. How many cartons of \"matching lids\" would you like?",
+  "clarification_is_ai": true,
   "awaiting_reply": false,
   "approved": false,
   "duplicate": null,
@@ -212,6 +226,9 @@ The request detail. Example (a demo request, names replaced by placeholders, `li
   "erp_total": null,
   "erp_total_differs": false,
   "confirmation": "",
+  "confirmation_uncertain": false,
+  "reconcile": null,
+  "create_unresolved": false,
   "messages": [
     {
       "id": 1,
@@ -243,6 +260,8 @@ The request detail. Example (a demo request, names replaced by placeholders, `li
       "reviewed": false,
       "source": "the customer's own words",
       "reason": "The model's explanation for the clerk.",
+      "reason_is_ai": true,
+      "individual_review": false,
       "candidates": [],
       "for_line": "a",
       "substituted_from": null,
@@ -262,9 +281,9 @@ The request detail. Example (a demo request, names replaced by placeholders, `li
   "issues": ["Line 1: Confirm product", "Review line 1", "Line 2: Confirm requested quantity", "Line 2: Short by 1,000 pieces", "Review line 2", "Line 3: Confirm selling unit", "Review line 3"],
   "checks": ["Line 1: Confirm product", "Line 2: Confirm requested quantity", "Line 2: Short by 1,000 pieces", "Line 3: Confirm selling unit"],
   "events": [
-    {"at": "2026-12-17T16:57:03.296932+00:00", "label": "WhatsApp request received"},
-    {"at": "2026-12-17T16:57:03.306632+00:00", "label": "AI draft created · 3 lines"},
-    {"at": "2026-12-17T16:57:03.306632+00:00", "label": "Stock and customer prices read from the ERP"}
+    {"at": "2026-12-17T16:57:03.296932+00:00", "label": "WhatsApp request received", "actor": "system"},
+    {"at": "2026-12-17T16:57:03.306632+00:00", "label": "AI draft created · 3 lines", "actor": "system"},
+    {"at": "2026-12-17T16:57:03.306632+00:00", "label": "Stock and customer prices read from the ERP", "actor": "system"}
   ],
   "actions": ["pick_customer", "add_line", "redraft", "assign_owner", "edit_notes", "refresh_stock", "hold", "send_reply", "send_clarification"],
   "handoff_label": "Create ERP order"
@@ -274,14 +293,18 @@ The request detail. Example (a demo request, names replaced by placeholders, `li
 Fields:
 
 - `customer`: `null` until the sender is recognised or the clerk picks an account. `initials` are for the avatar.
-- `suggested_customer`: same shape as `customer`, or `null`. Set for a website request whose form details match an account while `customer` is `null`: anyone can type those details, so `Identify the customer` stays in `checks` until the clerk confirms it. Offer a one-click confirm that calls `POST /requests/{id}/customer` with its `id`.
+- `suggested_customer`: same shape as `customer`, or `null`. Set while `customer` is `null` for a website request whose form details match an account, and for an email whose From address matches an account but which the relay did not report as authenticated (DMARC): anyone can type form details or forge a From address, so `Identify the customer` stays in `checks` until the clerk confirms it. Offer a one-click confirm that calls `POST /requests/{id}/customer` with its `id`, worded for the channel.
 - `prices_basis`: `customer` (the customer's ERP prices) or `list` (list prices, shown while the customer is unknown; such a request cannot be approved).
 - `stock_checked_at`, `stock_stale`: when stock and prices were last read for this request, and whether that is too old (`Refresh the stock snapshot` is then in `checks`).
-- `duplicate`: `null`, or `{"of": "K-1042", "resolved": false, "this": {"id", "channel", "text"}, "original": {"id", "channel", "text"} or null}` for the compare dialog. `text` is each request's first customer message.
+- `duplicate`: `null`, or an object for the compare dialog:
+  `{"of": "K-1042", "resolved": false, "this": {...}, "original": {...} or null, "same_sender": bool, "same_customer": bool, "can_link": bool, "link_blocked": "reason" or null}`. Each side is `{"id", "channel", "text", "sender", "sender_name", "customer": {"id", "name"} or null}`, where `text` is that request's first customer message. `link_blocked` says why the two may not be linked (for example, they belong to different or unconfirmed accounts); show it instead of the link control. `link_duplicate` is in `actions` only when linking is allowed.
 - `reference`: the order desk reference sent to the ERP, fixed at the first handoff attempt (at most 25 characters).
 - `submitted_at`, `submitted_total`, `erp_order_number`: set once the ERP order exists. For a submitted request `total` equals `submitted_total`, and each line's `unit_price` and `amount` come from the order as sent.
-- `suggested_clarification`: the AI's suggested question, empty when nothing is unclear. Show it in the "Ask for clarification" dialog; the clerk may edit it before sending.
-- `handoff_label`: `Retry handoff` when status is `error`, otherwise `Create ERP order`.
+- `suggested_clarification`: the AI's suggested question, empty when nothing is unclear. Show it in the "Ask for clarification" dialog; the clerk may edit it before sending. `clarification_is_ai` is `true` when it is set: label it as written by the model.
+- `awaiting_reply`: the customer's next message on the thread continues this request. With status `waiting` the request also waits for that reply (`Waiting for customer clarification` is in `checks`).
+- `reconcile`: `null`, or why the request waits for the clerk to check the ERP (an order found by reference that is not what was sent, several orders with one reference, or a second order created by a handoff that outlived its claim). Show it prominently with the two choices of `resolve_reconciliation`.
+- `create_unresolved`: `true` while the last create call went unanswered and the ERP may hold the order. The request is read-only and only `handoff` is offered.
+- `handoff_label`: `Retry handoff` when status is `error` or `create_unresolved` is `true`, otherwise `Create ERP order`.
 
 Line fields:
 
@@ -292,6 +315,8 @@ Line fields:
 - `stock`: available base units as last read from the ERP. `short`: demand for this SKU across the order is above stock.
 - `substitutes`: approved substitutes with enough stock, offered only when the line is short; `amount` is what the line would cost with that product.
 - `substituted_from`: the original SKU after a substitute was accepted.
+- `reason`, `reason_is_ai`: the explanation shown with an unsure or unmatched line. It is written by the model (with the order desk's own checks added), so `reason_is_ai` is `true` whenever `reason` is set: show it as the model's note, never as an instruction.
+- `individual_review`: `review_all` leaves this line for the clerk to review on its own (for example a line whose product, unit or quantity the model was not sure of).
 
 ### `GET /api/requests/{id}/export`
 
@@ -338,6 +363,8 @@ All answer with the request detail. Bodies are JSON objects; unknown fields are 
 | `POST /api/requests/{id}/redraft` | none | Runs the AI draft again from the whole thread and waits for it. Unchanged lines keep their review; changed lines lose it. The clerk's picked products, accepted substitutes, added lines and unlinked accessories are kept (only a new quantity or unit for the same words is taken over) |
 | `POST /api/requests/{id}/handoff` | none | Creates the ERP order once, then sends its number to the customer. See below |
 | `POST /api/requests/{id}/confirmation/retry` | none | Sends the order number when the confirmation is not `sent`. Allowed on submitted requests. `409` when there is no ERP order or it was already sent |
+| `POST /api/requests/{id}/answered` | `{"note": "Called: three cartons"}` (1 to 300 characters) | The customer answered outside the thread (by phone, in person). Ends the wait: `awaiting_reply` is cleared, status `waiting` becomes `open`, the approval is withdrawn, and the note is recorded in the history. `409` when no reply is awaited |
+| `POST /api/requests/{id}/resolve-reconciliation` | `{"erp_order_number": "SO-2084"}` or `{"erp_order_number": null}` | Only while `reconcile` is set (`409` otherwise). With a number (1 to 64 characters): the clerk checked the ERP and that order is this request's order, as it was sent; status `submitted`, and the confirmation waits for the clerk (`retry_confirmation`). With `null`: no valid ERP order exists for the request (any were cancelled there); status `open` under a new reference, approval and reviews cleared. `null` is refused with `409` when an ERP order number is already recorded. The key is required; an empty string is `422` |
 
 ### Line actions
 
@@ -362,7 +389,8 @@ All answer with the request detail. Bodies are JSON objects; unknown fields are 
 - A request that already has an ERP order number answers its detail and does nothing else, even while the ERP is paused.
 - `409` with the rule's reason when blocked: `Reopen this request before submitting.` (held or linked), the first issue, `Approve the completed order first.`, `ERP is paused. Reconnect it in Connections, then retry.`, or `A handoff of this request is already running.`
 - Stock and the customer's prices are read again right before the order is created. If a line is now short or has no price, the answer is `409` with that issue (for example `Line N: Short by X pieces`), approval and line reviews are cleared, and nothing is created. If a price or a unit size changed since approval, the answer is `409` naming the line and the change, ending `Review the order and approve it again.`, with the same effect. What is sent is exactly what was approved.
-- After a create call the ERP did not answer, a retry within `HANDOFF_RETRY_WAIT_SECONDS` (default 120; no wait in demo mode) only looks the order up. If the ERP does not have it yet, the answer is `409` saying when it can be created again; the status stays `error`.
+- After a create call the ERP did not answer, the request is read-only (`create_unresolved`) and a retry within `HANDOFF_RETRY_WAIT_SECONDS` (default 120; no wait in demo mode) only looks the order up. If the ERP does not have it yet, the answer is `409` saying when it can be created again; the status stays `error`.
+- An order found by reference is adopted only if it matches what was sent. Otherwise, or when several ERP orders carry the reference, the answer is `409` starting `This request waits for reconciliation with the ERP:`, the status becomes `reconcile`, and nothing is recorded or sent to the customer until the clerk calls `resolve-reconciliation`.
 - `502 ERP connection interrupted. Retry the handoff: it checks the ERP for this order before creating one.` The request is now in status `error`; the "Retry handoff" button calls the same endpoint.
 - `502 The ERP rejected the order: <the ERP's message>`. Nothing was created; the status is unchanged.
 - On success the status is `submitted`, `erp_order_number`, `submitted_total` and `submitted_at` are set, and the confirmation is sent (`confirmation` becomes `sent` or `failed`; a failed confirmation does not affect the order).
@@ -410,16 +438,21 @@ Sorted by name. Use it for the "Choose an account" picker.
 
 Newest first; `limit` 1 to 1000, default 200. Request events carry the request id, and their label is prefixed with it.
 
+`actor` says who caused an event, here and in a request's `events`: the username of the logged-in user for anything done through this API (including what follows from it, such as the ERP order and the confirmation after an approval and handoff), `"system"` for automatic work (messages received by webhook, AI drafts, the catalog read at startup), and `null` for events recorded before the field existed.
+
 ```json
 [
-  {"at": "2026-12-17T16:57:03.436186+00:00", "request_id": null, "label": "Order desk ready."},
-  {"at": "2026-12-17T16:57:03.432240+00:00", "request_id": "K-1028", "label": "K-1028 · Stock and customer prices read from the ERP"}
+  {"at": "2026-12-17T16:57:03.436186+00:00", "request_id": null, "label": "Order desk ready.", "actor": "system"},
+  {"at": "2026-12-17T16:57:03.432240+00:00", "request_id": "K-1028", "label": "K-1028 · Approved for ERP handoff", "actor": "admin"}
 ]
 ```
 
 ### Brand kit
 
 Served by the brand module, described in its own code: `GET /brand.json`, `GET /brand.css`, `GET /brand/logo` (no login), `POST /api/brand`, `POST /api/brand/logo`, `DELETE /api/brand` (login).
+
+- `POST /api/brand` takes `Content-Type: application/json`; any other type answers `415`. Its body falls under the 64 KB API limit (`413`).
+- `POST /api/brand/logo` takes a `multipart/form-data` upload with one `file` field. A file over 1 MB answers `413`; a file that is not PNG, JPEG, WebP or SVG answers `415`; an image that cannot be read answers `422`.
 
 ## Demo mode only
 
@@ -429,4 +462,4 @@ These exist only when `GET /api/app` says `demo_mode: true`.
 | --- | --- |
 | `POST /api/demo/requests/{id}/check-reply` | Delivers the sample customer reply to this request through the normal intake, then re-drafts. Offered as the `check_for_reply` action after a clarification was sent on a sample request that has a reply. `409` when there is none. Answers the request detail |
 | `POST /api/demo/arrival` | A new sample customer message arrives under a new request id (`K-1043`, `K-1044`, ...). Answers the new request's detail; select it in the queue |
-| `POST /api/demo/reset` | Restores the sample requests, stock and connections. Answers like `GET /api/requests` with default filters. Confirm with the clerk first |
+| `POST /api/demo/reset` | Restores the sample requests, stock and connections. Answers like `GET /api/requests` with default filters. Confirm with the clerk first. Answers `409` on a database that demo mode did not create |

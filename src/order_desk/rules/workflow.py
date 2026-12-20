@@ -31,6 +31,21 @@ def review_line(
     return True
 
 
+def needs_individual_review(line: Line) -> bool:
+    """Whether "review all" must leave this line for the clerk to review on its own.
+
+    Certainty is judged by the model: a line counts as clear only when the model marked
+    product, quantity and unit certain. On top of that, a line where the model listed
+    candidate products or wrote a reason (it explains only what is uncertain), or where
+    any field is still unconfirmed, is never reviewed in bulk.
+    """
+    return bool(
+        line.candidates
+        or line.reason
+        or not (line.sku_confirmed and line.unit_confirmed and line.qty_confirmed)
+    )
+
+
 def invalidate(order: Order, line: Line | None = None) -> None:
     """Any change to an order clears approval and the review of the changed line (or all lines).
 

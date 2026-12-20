@@ -12,6 +12,8 @@ from order_desk.service.deps import Deps
 
 router = APIRouter()
 
+MAX_ERP_ORDER_NUMBER = 64
+
 
 class Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -58,6 +60,15 @@ class OwnerBody(Body):
 
 class NotesBody(Body):
     notes: str
+
+
+class AnsweredBody(Body):
+    note: str = Field(min_length=1, max_length=actions.MAX_ANSWER_NOTE)
+
+
+class ReconcileBody(Body):
+    # The ERP order kept for this request, or null: no valid ERP order exists, reopen it.
+    erp_order_number: str | None = Field(min_length=1, max_length=MAX_ERP_ORDER_NUMBER)
 
 
 Detail = dict[str, Any]
@@ -146,6 +157,12 @@ def send_reply(request_id: str, body: TextBody, deps: DepsDep) -> Detail:
     return _detail(deps, request_id)
 
 
+@router.post("/requests/{request_id}/answered")
+def mark_answered(request_id: str, body: AnsweredBody, deps: DepsDep) -> Detail:
+    actions.mark_answered(deps, request_id, body.note)
+    return _detail(deps, request_id)
+
+
 @router.post("/requests/{request_id}/refresh-stock")
 def refresh_stock(request_id: str, deps: DepsDep) -> Detail:
     actions.refresh_stock(deps, request_id)
@@ -185,6 +202,12 @@ def redraft(request_id: str, deps: DepsDep) -> Detail:
 @router.post("/requests/{request_id}/handoff")
 def create_erp_order(request_id: str, deps: DepsDep) -> Detail:
     handoff.handoff(deps, request_id)
+    return _detail(deps, request_id)
+
+
+@router.post("/requests/{request_id}/resolve-reconciliation")
+def resolve_reconciliation(request_id: str, body: ReconcileBody, deps: DepsDep) -> Detail:
+    actions.resolve_reconciliation(deps, request_id, body.erp_order_number)
     return _detail(deps, request_id)
 
 

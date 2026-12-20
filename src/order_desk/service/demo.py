@@ -1,6 +1,6 @@
 """Demo mode: simulated connectors loaded with the sample data in `demo/`.
 
-Imported only when no model, ERP or channel is configured. The sample requests go through
+Imported only in demo mode (see Settings.demo_mode). The sample requests go through
 the same ingest and draft path as real messages; only their sample ids are kept.
 """
 
@@ -15,17 +15,23 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from order_desk.actor import SYSTEM, acting_as
+from order_desk.config import ConfigError
 from order_desk.connectors.simulated import SimulatedChannel, SimulatedErp
-from order_desk.db import Base, create_tables
+from order_desk.db import Base, load_models
 from order_desk.domain import InboundMessage
 from order_desk.extraction.recorded import RecordedExtractor
+from order_desk.migrations import drop_version_table, upgrade_database
 from order_desk.service import drafting, erp_sync, intake
 from order_desk.service.context import get_row
 from order_desk.service.deps import Blocked, Deps, NotFound
 from order_desk.store import repo
-from order_desk.store.tables import MessageRow, RequestRow
+from order_desk.store.tables import CounterRow, MessageRow, RequestRow
 
 ARRIVALS_COUNTER = "demo_arrivals"
+# Set when demo mode seeds the database. Reset drops every table, so it runs only on a
+# database that demo mode created, never on one that holds live data.
+SEEDED_MARKER = "demo_seeded"
 CHANNELS = ("whatsapp", "email", "web")
 
 
@@ -60,6 +66,18 @@ class DemoData:
             raise ValueError("The sample request ids in demo/requests.json need one prefix")
         return prefixes.pop()
 
+    @property
+    def phone_country_code(self) -> str:
+        """The calling code the sample customers' phone numbers share, so a number typed in
+        national form (leading 0) in demo mode still matches; "" when they do not share one."""
+        codes = set()
+        for customer in self.customers:
+            for phone in customer.get("phones") or ():
+                digits = re.sub(r"\D", "", str(phone))
+                if str(phone).strip().startswith("+") and len(digits) > 9:
+                    codes.add(digits[: len(digits) - 9])
+        return codes.pop() if len(codes) == 1 else ""
+
     def request(self, request_id: str) -> dict[str, Any] | None:
         return next((r for r in self.requests if r["id"] == request_id), None)
 
@@ -76,13 +94,32 @@ class Demo:
     # -- seeding ---------------------------------------------------------------------------
 
     def seed_if_empty(self, deps: Deps) -> None:
+        """Seed an empty database. Refuse one that holds data demo mode did not create."""
         self.erp.create_tables(deps.engine)
         with deps.session() as session:
-            if session.scalars(select(RequestRow.id)).first() is not None:
+            if session.scalars(select(RequestRow.id)).first() is None:
+                pass
+            elif is_demo_database(session):
                 return
+            elif _only_sample_messages(session):  # seeded before the marker existed
+                repo.raise_counter(session, SEEDED_MARKER, 1)
+                session.commit()
+                return
+            else:
+                raise ConfigError(
+                    "Refusing to start demo mode: the database holds requests that demo mode "
+                    "did not create. Point DATABASE_URL at an empty database for the demo, or "
+                    "configure the connectors for live use."
+                )
         self.seed(deps)
 
     def seed(self, deps: Deps) -> None:
+        """The sample messages arrive as if from the channels, so their events are the
+        system's even when a clerk's reset reseeds."""
+        with acting_as(SYSTEM):
+            self._seed(deps)
+
+    def _seed(self, deps: Deps) -> None:
         self.erp.seed(self.data.catalog, self.data.customers)
         erp_sync.sync_catalog(deps)
         day = _demo_day(deps.clock(), [r["time"] for r in self.data.requests])
@@ -109,6 +146,7 @@ class Demo:
         with deps.session() as session:
             highest = max(int(r["id"].removeprefix(self.data.prefix)) for r in self.data.requests)
             repo.raise_counter(session, intake.REQUEST_COUNTER, highest + 1)
+            repo.raise_counter(session, SEEDED_MARKER, 1)
             repo.add_event(session, deps.clock(), "Order desk ready.")
             session.commit()
 
@@ -132,7 +170,7 @@ class Demo:
         return raw["clarification"]["text"] not in texts
 
     def extra_actions(self, deps: Deps, request_id: str) -> list[str]:
-        with deps.session() as session:
+        with deps.read_session() as session:
             row = repo.get_request(session, request_id)
             return ["check_for_reply"] if row and self.reply_available(session, row) else []
 
@@ -152,8 +190,9 @@ class Demo:
                 subject=f"Re: {row.subject}" if row.channel == "email" else "",
                 thread=row.thread,
             )
-        result = intake.ingest(deps, message)
-        drafting.draft(deps, result.request_id)
+        with acting_as(SYSTEM):  # stands in for a channel delivering the reply
+            result = intake.ingest(deps, message)
+            drafting.draft(deps, result.request_id)
 
     def simulate_arrival(self, deps: Deps) -> str:
         """A new message from one of the routine sample requests, under a new request id."""
@@ -168,30 +207,54 @@ class Demo:
             n = repo.next_number(session, ARRIVALS_COUNTER, 0)
             session.commit()
         raw = routine[n % len(routine)]
-        result = intake.ingest(
-            deps,
-            InboundMessage(
-                channel=raw["channel"],
-                external_id=f"demo-arrival-{n}",
-                sender=raw["sender"],
-                text=raw["messages"][0]["text"],
-                received_at=deps.clock(),
-                subject=raw["subject"] if raw["channel"] == "email" else "",
-                thread=raw["sender"] if raw["channel"] == "whatsapp" else f"demo-arrival-{n}",
-            ),
+        message = InboundMessage(
+            channel=raw["channel"],
+            external_id=f"demo-arrival-{n}",
+            sender=raw["sender"],
+            text=raw["messages"][0]["text"],
+            received_at=deps.clock(),
+            subject=raw["subject"] if raw["channel"] == "email" else "",
+            thread=raw["sender"] if raw["channel"] == "whatsapp" else f"demo-arrival-{n}",
         )
-        if result.request_id is None:
-            raise NotFound("The simulated message was already received")
-        drafting.draft(deps, result.request_id)
+        with acting_as(SYSTEM):  # stands in for a channel delivering the message
+            result = intake.ingest(deps, message)
+            if result.request_id is None:
+                raise NotFound("The simulated message was already received")
+            drafting.draft(deps, result.request_id)
         return result.request_id
 
     def reset(self, deps: Deps) -> None:
-        """Drop every table, the simulated ERP's included, and seed again."""
+        """Drop every table, the simulated ERP's and the migration history included, migrate
+        the empty database to the latest revision and seed again.
+
+        Only in demo mode and only on a database demo mode seeded (see SEEDED_MARKER)."""
+        if not deps.demo_mode:
+            raise Blocked("Reset is available in demo mode only.")
+        with deps.session() as session:
+            if not is_demo_database(session):
+                raise Blocked("This database was not created by demo mode, so it is not reset.")
         self.erp.drop_tables(deps.engine)
+        load_models()
         Base.metadata.drop_all(deps.engine)
-        create_tables(deps.engine)
+        drop_version_table(deps.engine)
+        upgrade_database(deps.engine)
         self.erp.create_tables(deps.engine)
         self.seed(deps)
+
+
+def is_demo_database(session: Session) -> bool:
+    return session.get(CounterRow, SEEDED_MARKER) is not None
+
+
+def _only_sample_messages(session: Session) -> bool:
+    """True when every received message is one of the sample messages."""
+    other = session.scalars(
+        select(MessageRow.pk).where(
+            MessageRow.direction == "in",
+            (MessageRow.external_id.is_(None)) | (MessageRow.external_id.not_like("demo-%")),
+        )
+    ).first()
+    return other is None
 
 
 def _demo_day(now: datetime, times: list[str]) -> datetime:

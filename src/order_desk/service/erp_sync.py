@@ -5,9 +5,11 @@ in one short transaction, calls the ERP, then records the answer in another.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import timedelta
 from decimal import Decimal
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from order_desk import rules
@@ -23,6 +25,7 @@ from order_desk.service.context import (
 from order_desk.service.deps import Blocked, Deps, UpstreamFailed
 from order_desk.store import repo
 from order_desk.store.mapping import write_order
+from order_desk.store.tables import RequestRow
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +66,8 @@ def sync_catalog(deps: Deps, *, raise_errors: bool = False) -> bool:
     try:
         products = deps.erp.list_products()
         customers = deps.erp.list_customers()
+        stock = own_orders_out(deps, {p.sku: p.stock for p in products})
+        products = [replace(p, stock=stock[p.sku]) for p in products]
     except ConnectorError as exc:
         log.warning("catalog sync failed: %s", exc)
         record_erp_problem(deps, exc, f"Could not read the catalog from the ERP: {exc}")
@@ -94,9 +99,45 @@ class Reading:
     prices: dict[str, Decimal]
 
 
+def own_recent_quantities(session: Session, deps: Deps, skus: set[str]) -> dict[str, int]:
+    """Base units of the order desk's own orders that the ERP's stock figure may not show yet:
+    orders submitted within the connector's `order_stock_lag`, and orders whose create call
+    has an unknown outcome."""
+    lag = getattr(deps.erp, "order_stock_lag", None) or timedelta(0)
+    if lag <= timedelta(0) or not skus:
+        return {}
+    rows = session.scalars(
+        select(RequestRow).where(
+            or_(
+                (RequestRow.status == "submitted")
+                & (RequestRow.submitted_at >= deps.clock() - lag),
+                RequestRow.create_unanswered_at.is_not(None)
+                & RequestRow.erp_order_number.is_(None),
+            )
+        )
+    )
+    found: dict[str, int] = {}
+    for row in rows:
+        lines = row.snapshot if row.erp_order_number else (row.sent_order or {}).get("lines")
+        for line in lines or ():
+            if line.get("sku") in skus:
+                found[line["sku"]] = found.get(line["sku"], 0) + int(line.get("base_qty") or 0)
+    return found
+
+
+def own_orders_out(deps: Deps, stock: dict[str, int]) -> dict[str, int]:
+    """The ERP's stock figures less the order desk's own orders it may not show yet (see
+    `own_recent_quantities`). Opens its own short transaction; call it outside one."""
+    if not stock or not getattr(deps.erp, "order_stock_lag", None):
+        return stock
+    with deps.session() as session:
+        own = own_recent_quantities(session, deps, set(stock))
+    return {sku: max(0, qty - own.get(sku, 0)) for sku, qty in stock.items()}
+
+
 def read_erp(deps: Deps, customer_id: str | None, skus: list[str]) -> Reading:
     """Call the ERP. Raises ConnectorError. Must not be called inside a transaction."""
-    stock = deps.erp.get_stock(skus) if skus else {}
+    stock = own_orders_out(deps, deps.erp.get_stock(skus)) if skus else {}
     found = deps.erp.get_prices(customer_id, skus) if customer_id and skus else {}
     return Reading(skus, customer_id, stock, found)
 

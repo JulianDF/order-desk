@@ -189,8 +189,10 @@ def test_wa_send_errors():
 SECRET = "shared"
 
 
-def signed_post(client, path, body, secret=SECRET, ts=None, sig="auto"):
+def signed_post(client, path, body, secret=SECRET, ts="now", sig="auto"):
     headers = {"Content-Type": "application/json"}
+    if ts == "now":
+        ts = int(time.time())
     if ts is not None:
         headers["X-Timestamp"] = str(ts)
     if sig == "auto":
@@ -218,9 +220,9 @@ def test_form_valid():
     assert signed_post(client, "/webhooks/web", json.dumps(FORM).encode()).status_code == 200
     assert len(got) == 1
     m = got[0]
-    assert (m.channel, m.external_id, m.sender, m.text, m.sender_name, m.thread) == (
+    assert m.external_id.startswith("web-") and len(m.external_id) <= 300
+    assert (m.channel, m.sender, m.text, m.sender_name, m.thread) == (
         "web",
-        "ref-1",
         "dana@example.com",
         "ten cups",
         "Dana",
@@ -232,9 +234,28 @@ def test_form_valid():
 def test_form_hash_id_is_stable():
     client, got = form_client()
     body = json.dumps({"email": "a@example.com", "message": "hi"}).encode()
-    signed_post(client, "/webhooks/web", body)
-    signed_post(client, "/webhooks/web", body)
+    ts = int(time.time())
+    signed_post(client, "/webhooks/web", body, ts=ts)
+    signed_post(client, "/webhooks/web", body, ts=ts)
     assert got[0].external_id == got[1].external_id and got[0].external_id.startswith("web-")
+
+
+def test_identical_submissions_at_different_times_are_both_taken_in():
+    client, got = form_client()
+    body = json.dumps({"email": "a@example.com", "message": "hi"}).encode()
+    now = int(time.time())
+    signed_post(client, "/webhooks/web", body, ts=now - 30)
+    signed_post(client, "/webhooks/web", body, ts=now)
+    assert got[0].external_id != got[1].external_id
+
+
+def test_form_reference_is_namespaced_by_sender():
+    client, got = form_client()
+    for email in ("a@example.com", "b@example.com", "a@example.com"):
+        payload = {"email": email, "message": "hi", "reference": "1"}
+        signed_post(client, "/webhooks/web", json.dumps(payload).encode())
+    a1, b, a2 = (m.external_id for m in got)
+    assert a1 != b and a1 == a2  # another visitor cannot reuse a's reference
 
 
 @pytest.mark.parametrize("kind", ["missing", "empty", "wrong_secret", "garbage"])
@@ -268,9 +289,9 @@ def test_form_validation_errors():
 
 
 def test_timestamp_replay_protection():
-    client, got = form_client(require_timestamp=True)
+    client, got = form_client()  # required by default
     body = json.dumps(FORM).encode()
-    assert signed_post(client, "/webhooks/web", body).status_code == 401  # no timestamp
+    assert signed_post(client, "/webhooks/web", body, ts=None).status_code == 401
     assert signed_post(client, "/webhooks/web", body, ts=int(time.time()) - 600).status_code == 401
     assert got == []
     assert signed_post(client, "/webhooks/web", body, ts=int(time.time())).status_code == 200
@@ -355,8 +376,8 @@ class FakeSMTP:
     instances: list = []
     fail = False
 
-    def __init__(self, host, port, timeout=None):
-        self.host, self.port = host, port
+    def __init__(self, host, port, timeout=None, context=None):
+        self.host, self.port, self.context = host, port, context
         self.calls, self.sent = [], []
         FakeSMTP.instances.append(self)
 
@@ -366,8 +387,9 @@ class FakeSMTP:
     def __exit__(self, *exc):
         return False
 
-    def starttls(self):
+    def starttls(self, context=None):
         self.calls.append("starttls")
+        self.starttls_context = context
 
     def login(self, user, password):
         self.calls.append(("login", user, password))
@@ -378,11 +400,11 @@ class FakeSMTP:
         self.sent.append(msg)
 
 
-def smtp_connector(**kw):
+def smtp_connector(host="smtp.example.com", **kw):
     FakeSMTP.instances, FakeSMTP.fail = [], False
     return MailboxConnector(
         SECRET,
-        smtp_host="smtp.example.com",
+        smtp_host=host,
         smtp_port=587,
         smtp_username="u",
         smtp_password="p",
@@ -404,7 +426,7 @@ def test_smtp_threading_headers():
 
 
 def test_smtp_no_thread_and_no_tls():
-    smtp_connector(security="none").send("b@example.com", "hi")
+    smtp_connector(host="127.0.0.1", security="none").send("b@example.com", "hi")
     msg = FakeSMTP.instances[0].sent[0]
     assert msg["In-Reply-To"] is None
     assert "starttls" not in FakeSMTP.instances[0].calls

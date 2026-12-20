@@ -1,11 +1,18 @@
 """In-memory fakes for the ERP, a channel and the extractor."""
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter
 
-from order_desk.connectors.base import ChannelError, ErpRejected, ErpUnavailable
+from order_desk.connectors.base import (
+    ChannelError,
+    ErpRejected,
+    ErpUnavailable,
+    FoundLine,
+    FoundOrder,
+)
 from order_desk.domain import Customer, ErpOrder, ErpOrderRequest, Product
 from order_desk.extraction.base import Draft, DraftLine, ExtractionError, ExtractionInput
 from order_desk.rules import price_with_factor
@@ -16,7 +23,7 @@ class FakeErp:
     products: dict[str, Product] = field(default_factory=dict)
     customers: dict[str, Customer] = field(default_factory=dict)
     factors: dict[str, Decimal] = field(default_factory=dict)
-    orders: dict[str, ErpOrder] = field(default_factory=dict)  # by reference
+    orders: dict[str, ErpOrder] = field(default_factory=dict)  # by reference, with lines
     created: list[ErpOrderRequest] = field(default_factory=list)
     next_number: int = 5001
     unavailable: bool = False  # every call raises ErpUnavailable
@@ -27,6 +34,9 @@ class FakeErp:
     # None: the ERP reports no total. Otherwise it reports the sent total plus this amount
     # (Decimal(0) is an ERP that keeps the total as sent).
     total_delta: Decimal | None = None
+    # False: an ERP whose stock figure is stock on hand, which a new order does not lower.
+    stock_drops_on_create: bool = True
+    order_stock_lag: timedelta = timedelta(0)
     name: str = "fake"
 
     def _check(self) -> None:
@@ -66,11 +76,16 @@ class FakeErp:
         if self.reject_with:
             raise ErpRejected(self.reject_with)
         total = None if self.total_delta is None else order.total + self.total_delta
-        created = ErpOrder(number=f"SO-{self.next_number}", reference=order.reference, total=total)
+        created = FoundOrder(
+            number=f"SO-{self.next_number}",
+            reference=order.reference,
+            total=total,
+            lines=[FoundLine(x.sku, Decimal(x.base_qty)) for x in order.lines],
+        )
         self.next_number += 1
         self.created.append(order)
         self.orders[order.reference] = created
-        for line in order.lines:
+        for line in order.lines if self.stock_drops_on_create else ():
             self.products[line.sku].stock -= line.base_qty
         if self.raise_after_create:
             self.raise_after_create -= 1

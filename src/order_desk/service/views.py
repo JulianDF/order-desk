@@ -1,6 +1,7 @@
 """What the API returns. Every value the front end shows is computed here, with the rules, so
 the front end never evaluates a rule itself. Money is text with fixed decimals."""
 
+from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from order_desk import rules
 from order_desk.domain import Line
 from order_desk.service import messaging
+from order_desk.service.actions import link_refusal
 from order_desk.service.context import (
     LOCKED_STATUSES,
     Ctx,
@@ -18,12 +20,21 @@ from order_desk.service.context import (
     get_row,
     issues,
     load,
+    order_skus,
     unit_prices,
 )
 from order_desk.service.deps import Blocked, Deps
 from order_desk.service.handoff import total_differs
 from order_desk.store import repo
-from order_desk.store.tables import ConnectionRow, EventRow, MessageRow, ProductRow, RequestRow
+from order_desk.store.mapping import to_order
+from order_desk.store.tables import (
+    ConnectionRow,
+    EventRow,
+    MessageRow,
+    PriceRow,
+    ProductRow,
+    RequestRow,
+)
 
 ACTIVITY_LIMIT = 200
 CATALOG_LIMIT = 200
@@ -53,6 +64,8 @@ def initials(name: str) -> str:
 
 def badge(row: RequestRow, check_list: list[str]) -> dict[str, str]:
     """The status pill of a request, plus a pending AI draft."""
+    if row.reconcile:
+        return {"text": "Check ERP order", "tone": "red"}
     if row.status == "submitted":
         return {"text": row.erp_order_number or "Submitted", "tone": "green"}
     fixed = {
@@ -102,7 +115,7 @@ def _line(ctx: Ctx, deps: Deps, line: Line, position: int, snap: dict | None) ->
         amount = rules.line_amount(product, line, prices) if price is not None else None
     subs = []
     if short and not locked:
-        for sub in rules.offered_substitutes(product, line, ctx.catalog):
+        for sub in rules.offered_substitutes(product, line, ctx.catalog, ctx.order):
             sub_price = prices.get(sub.sku)
             subs.append(
                 {
@@ -152,6 +165,11 @@ def _line(ctx: Ctx, deps: Deps, line: Line, position: int, snap: dict | None) ->
         "reviewed": line.reviewed,
         "source": line.source,
         "reason": line.reason,
+        # The reason is written by the AI draft (with the order desk's own checks added):
+        # show it as such, never as an instruction.
+        "reason_is_ai": bool(line.reason),
+        # "Review all" leaves this line for the clerk to review on its own.
+        "individual_review": rules.needs_individual_review(line),
         "candidates": candidates,
         "for_line": line.for_line,
         "substituted_from": line.substituted_from,
@@ -202,40 +220,78 @@ def _first_text(session: Session, request_id: str) -> str:
     )
 
 
+def _duplicate_side(session: Session, row: RequestRow) -> dict[str, Any]:
+    """One side of the duplicate panel: who wrote it and which account it belongs to."""
+    customer = repo.customer(session, row.customer_id)
+    return {
+        "id": row.id,
+        "channel": row.channel,
+        "text": _first_text(session, row.id),
+        "sender": row.sender,
+        "sender_name": row.sender_name,
+        "customer": {"id": customer.id, "name": customer.name} if customer else None,
+    }
+
+
 def _duplicate(session: Session, deps: Deps, row: RequestRow) -> dict[str, Any] | None:
     if not row.duplicate_of:
         return None
     original = repo.get_request(session, row.duplicate_of)
+    if original is None:
+        refusal: str | None = f"{row.duplicate_of} no longer exists. Keep this request separate."
+    else:
+        refusal = link_refusal(row, original)
     return {
         "of": row.duplicate_of,
         "resolved": row.duplicate_resolved,
-        "this": {"id": row.id, "channel": row.channel, "text": _first_text(session, row.id)},
-        "original": None
-        if original is None
-        else {
-            "id": original.id,
-            "channel": original.channel,
-            "text": _first_text(session, original.id),
-        },
+        "this": _duplicate_side(session, row),
+        "original": None if original is None else _duplicate_side(session, original),
+        "same_sender": original is not None and original.sender_key == row.sender_key,
+        "same_customer": bool(
+            original is not None and row.customer_id and row.customer_id == original.customer_id
+        ),
+        "can_link": refusal is None and not row.duplicate_resolved,
+        "link_blocked": None if row.duplicate_resolved else refusal,
     }
 
 
-def _actions(session: Session, deps: Deps, ctx: Ctx, check_list, issue_list) -> list[str]:
+def _actions(
+    session: Session,
+    deps: Deps,
+    ctx: Ctx,
+    check_list,
+    issue_list,
+    duplicate: dict[str, Any] | None = None,
+) -> list[str]:
     row, order = ctx.row, ctx.order
+    if row.reconcile:
+        # The ERP may hold an order that is not exactly the one approved, or several: only
+        # the clerk's answer after checking the ERP moves the request on.
+        return ["resolve_reconciliation"]
     if order.status in LOCKED_STATUSES:
         found = ["export"] if order.status == "submitted" else []
         if row.erp_order_number and row.confirmation != "sent":
             found.append("retry_confirmation")
         return found
+    if row.create_unanswered_at is not None:
+        # The last create call went unanswered and the ERP may hold the order. The request
+        # is read-only; a retry looks the order up first and is allowed even when the
+        # approval was withdrawn since (handoff._claim skips the gates in this case).
+        return ["handoff"]
     found = ["pick_customer", "add_line", "redraft", "assign_owner", "edit_notes", "refresh_stock"]
     found.append("reopen" if order.status == "held" else "hold")
     if messaging.can_reply(session, deps, row):
         found.append("send_reply")
-        if row.suggested_clarification and not order.awaiting_reply:
+        if row.suggested_clarification and order.status != "waiting":
             found.append("send_clarification")
+    if order.awaiting_reply or order.status == "waiting":
+        found.append("mark_answered")
     if order.duplicate_of and not order.duplicate_resolved:
-        found += ["link_duplicate", "keep_separate"]
-    if not check_list and any(not x.reviewed for x in order.lines):
+        if duplicate is not None and duplicate["can_link"]:
+            found.append("link_duplicate")
+        found.append("keep_separate")
+    bulk = [x for x in order.lines if not x.reviewed and not rules.needs_individual_review(x)]
+    if not check_list and bulk:
         found.append("review_all")
     if order.approved:
         found.append("unapprove")
@@ -275,7 +331,7 @@ def _erp_total_differs(row) -> bool:
 
 
 def _request_detail(deps: Deps, request_id: str) -> dict[str, Any]:
-    with deps.session() as session:
+    with deps.read_session() as session:
         row = get_row(session, request_id)
         ctx = load(session, deps, row)
         issue_list = issues(ctx, deps)
@@ -292,6 +348,7 @@ def _request_detail(deps: Deps, request_id: str) -> dict[str, Any]:
         events = session.scalars(
             select(EventRow).where(EventRow.request_id == row.id).order_by(EventRow.at, EventRow.pk)
         )
+        duplicate = _duplicate(session, deps, row)
         return {
             "id": row.id,
             "channel": row.channel,
@@ -309,9 +366,10 @@ def _request_detail(deps: Deps, request_id: str) -> dict[str, Any]:
             "notes": row.notes,
             "drafting": row.drafting,
             "suggested_clarification": row.suggested_clarification,
+            "clarification_is_ai": bool(row.suggested_clarification),
             "awaiting_reply": row.awaiting_reply,
             "approved": row.approved,
-            "duplicate": _duplicate(session, deps, row),
+            "duplicate": duplicate,
             "stock_checked_at": iso(row.stock_checked_at),
             "stock_stale": rules.is_stock_stale(ctx.order, ctx.now, deps.stock_max_age),
             "prices_basis": "customer" if ctx.customer else "list",
@@ -322,28 +380,79 @@ def _request_detail(deps: Deps, request_id: str) -> dict[str, Any]:
             "erp_total": money(row.erp_total),
             "erp_total_differs": _erp_total_differs(row),
             "confirmation": row.confirmation,
+            "confirmation_uncertain": bool(row.erp_order_number)
+            and row.confirmation != "sent"
+            and messaging.confirmation_outcome_unknown(session, row),
+            "reconcile": row.reconcile or None,
+            "create_unresolved": row.create_unanswered_at is not None,
             "messages": _messages(session, deps, row.id),
             "lines": lines,
             "total": money(total),
             "issues": issue_list,
             "checks": check_list,
-            "events": [{"at": iso(e.at), "label": e.label} for e in events],
-            "actions": _actions(session, deps, ctx, check_list, issue_list),
-            "handoff_label": "Retry handoff" if row.status == "error" else "Create ERP order",
+            "events": [{"at": iso(e.at), "label": e.label, "actor": e.actor} for e in events],
+            "actions": _actions(session, deps, ctx, check_list, issue_list, duplicate),
+            "handoff_label": "Retry handoff"
+            if row.status == "error" or row.create_unanswered_at is not None
+            else "Create ERP order",
         }
 
 
 QUEUE_FILTERS = ("open", "checks", "waiting", "held", "submitted", "linked", "all")
 
 
+def _first_texts(session: Session) -> dict[str, str]:
+    """The first inbound message of every request, in one query."""
+    ranked = (
+        select(
+            MessageRow.request_id,
+            MessageRow.text,
+            func.row_number()
+            .over(partition_by=MessageRow.request_id, order_by=(MessageRow.at, MessageRow.pk))
+            .label("n"),
+        )
+        .where(MessageRow.direction == "in")
+        .subquery()
+    )
+    rows = session.execute(select(ranked.c.request_id, ranked.c.text).where(ranked.c.n == 1))
+    return {request_id: text for request_id, text in rows}
+
+
+def _queue_contexts(session: Session, deps: Deps, rows: list[RequestRow]) -> list[Ctx]:
+    """What `load` gives for each request, read with one query per kind of data instead of
+    several per request. Every request shares one catalog mapping, which holds at least the
+    products `load` would read for it, so the rules give the same answers."""
+    orders = [to_order(r) for r in rows]
+    skus: set[str] = set()
+    for order in orders:
+        skus |= order_skus(order)
+    catalog = repo.catalog_with_links(session, skus)
+    customers = {c.id: c for c in repo.all_customers(session)}
+    known = {o.customer_id for o in orders if o.customer_id in customers}
+    prices: dict[str, dict[str, Decimal]] = defaultdict(dict)
+    if known and catalog:
+        for p in session.scalars(
+            select(PriceRow).where(PriceRow.customer_id.in_(known), PriceRow.sku.in_(set(catalog)))
+        ):
+            prices[p.customer_id][p.sku] = p.unit_price
+    now = deps.clock()
+    out = []
+    for row, order in zip(rows, orders, strict=True):
+        customer = customers.get(order.customer_id or "")
+        found = dict(prices.get(customer.id, {})) if customer else {}
+        out.append(Ctx(row, order, catalog, customer, found, now))
+    return out
+
+
 def queue(deps: Deps, channel: str = "all", status: str = "open", q: str = "") -> dict[str, Any]:
     """Queue rows (newest first) and the overview counts, which ignore the filters."""
     term = q.strip().lower()
     items, counts = [], {"open": 0, "clear_for_review": 0, "awaiting_reply": 0, "submitted": 0}
-    with deps.session() as session:
-        rows = session.scalars(select(RequestRow).order_by(RequestRow.received_at.desc()))
-        for row in rows:
-            ctx = load(session, deps, row)
+    with deps.read_session() as session:
+        rows = list(session.scalars(select(RequestRow).order_by(RequestRow.received_at.desc())))
+        first_texts = _first_texts(session)
+        for ctx in _queue_contexts(session, deps, rows):
+            row = ctx.row
             is_open = row.status not in LOCKED_STATUSES
             check_list = checks(ctx, deps)
             counts["open"] += is_open
@@ -358,7 +467,7 @@ def queue(deps: Deps, channel: str = "all", status: str = "open", q: str = "") -
                 continue
             if status in ("waiting", "held", "submitted", "linked") and row.status != status:
                 continue
-            first = _first_text(session, row.id)
+            first = first_texts.get(row.id, "")
             name = ctx.customer.name if ctx.customer else ""
             haystack = " ".join([row.id, row.subject, row.preview, first, name]).lower()
             if term and term not in haystack:
@@ -412,13 +521,13 @@ def _connections(session: Session, deps: Deps) -> list[dict[str, Any]]:
 
 
 def connections(deps: Deps) -> list[dict[str, Any]]:
-    with deps.session() as session:
+    with deps.read_session() as session:
         return _connections(session, deps)
 
 
 def catalog(deps: Deps, q: str = "", category: str = "", limit: int = CATALOG_LIMIT) -> dict:
     term = q.strip().lower()
-    with deps.session() as session:
+    with deps.read_session() as session:
         rows = repo.all_products(session)
         categories = sorted({r.category for r in rows if r.category})
         matching = [
@@ -450,7 +559,7 @@ def catalog(deps: Deps, q: str = "", category: str = "", limit: int = CATALOG_LI
 
 
 def customers(deps: Deps) -> list[dict[str, str]]:
-    with deps.session() as session:
+    with deps.read_session() as session:
         return [
             {
                 "id": c.id,
@@ -465,7 +574,7 @@ def customers(deps: Deps) -> list[dict[str, str]]:
 
 def activity(deps: Deps, limit: int = ACTIVITY_LIMIT) -> list[dict[str, Any]]:
     """Newest first. Request events are labelled with the request id."""
-    with deps.session() as session:
+    with deps.read_session() as session:
         rows = session.scalars(
             select(EventRow).order_by(EventRow.at.desc(), EventRow.pk.desc()).limit(limit)
         )
@@ -474,6 +583,7 @@ def activity(deps: Deps, limit: int = ACTIVITY_LIMIT) -> list[dict[str, Any]]:
                 "at": iso(e.at),
                 "request_id": e.request_id,
                 "label": f"{e.request_id} · {e.label}" if e.request_id else e.label,
+                "actor": e.actor,
             }
             for e in rows
         ]
@@ -483,7 +593,7 @@ def export(deps: Deps, request_id: str) -> dict[str, Any]:
     detail = request_detail(deps, request_id)
     if detail["status"] != "submitted":
         raise Blocked("Only a submitted order can be exported.")
-    with deps.session() as session:
+    with deps.read_session() as session:
         row = get_row(session, request_id)
         return {
             "source": row.id,

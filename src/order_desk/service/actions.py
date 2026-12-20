@@ -4,9 +4,11 @@ and each writes an event to the request's history."""
 from collections.abc import Callable
 from math import isfinite
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from order_desk import rules
+from order_desk.actor import SYSTEM, acting_as
 from order_desk.domain import Line
 from order_desk.service import drafting, erp_sync, handoff, messaging
 from order_desk.service.context import (
@@ -27,6 +29,7 @@ from order_desk.store.tables import MessageRow, RequestRow
 
 MAX_TEXT = 4000
 MAX_OWNER = 100
+MAX_ANSWER_NOTE = 300
 
 Change = Callable[[Session, Ctx], str]  # mutates ctx, returns the event label
 
@@ -243,18 +246,31 @@ def review_line(deps: Deps, request_id: str, line_id: str) -> None:
     _edit(deps, request_id, change)
 
 
-def review_all(deps: Deps, request_id: str) -> None:
-    """Reviews every line that has no issue; lines with issues are left as they are."""
+def review_all(deps: Deps, request_id: str) -> int:
+    """Reviews every line that has no issue and that the model drafted without any doubt.
+    Lines with issues are left as they are. A line where the model listed candidates, gave
+    a reason or left a field unconfirmed (`rules.needs_individual_review`) is skipped: the
+    clerk reviews it on its own. Returns how many lines were skipped that way."""
+    skipped = 0
 
     def change(session: Session, ctx: Ctx) -> str:
-        done = [
-            x
-            for x in ctx.order.lines
-            if not x.reviewed and rules.review_line(ctx.order, x, ctx.catalog, max_qty=deps.max_qty)
-        ]
-        return f"All clear order lines reviewed ({len(done)} lines)"
+        nonlocal skipped
+        done = 0
+        for x in ctx.order.lines:
+            if x.reviewed:
+                continue
+            if rules.needs_individual_review(x):
+                skipped += 1
+                continue
+            done += rules.review_line(ctx.order, x, ctx.catalog, max_qty=deps.max_qty)
+        label = f"All clear order lines reviewed ({done} lines)"
+        if skipped:
+            label += f"; {skipped} AI-flagged {'line needs' if skipped == 1 else 'lines need'}"
+            label += " review one by one"
+        return label
 
     _edit(deps, request_id, change)
+    return skipped
 
 
 def accept_substitute(deps: Deps, request_id: str, line_id: str, sku: str, agreed: bool) -> None:
@@ -266,7 +282,9 @@ def accept_substitute(deps: Deps, request_id: str, line_id: str, sku: str, agree
     def change(session: Session, ctx: Ctx) -> str:
         line = line_or_404(ctx, line_id)
         product = ctx.catalog.get(line.sku or "")
-        offered = rules.offered_substitutes(product, line, ctx.catalog) if product else []
+        offered = (
+            rules.offered_substitutes(product, line, ctx.catalog, ctx.order) if product else []
+        )
         if sku not in {x.sku for x in offered}:
             raise Blocked("This is not an approved substitute with enough stock for this line.")
         before = line.sku
@@ -322,7 +340,10 @@ def reopen(deps: Deps, request_id: str) -> None:
     def change(session: Session, ctx: Ctx) -> str:
         if ctx.order.status != "held":
             raise Blocked("Only a request on hold can be reopened.")
-        ctx.order.status = "waiting" if ctx.order.awaiting_reply else "open"
+        question = ctx.order.awaiting_reply and _last_sent_kind(session, ctx.row.id) == (
+            "clarification"
+        )
+        ctx.order.status = "waiting" if question else "open"
         ctx.order.approved = False
         return "Request reopened for review"
 
@@ -339,6 +360,28 @@ def refresh_stock(deps: Deps, request_id: str) -> None:
         raise UpstreamFailed(problem)
 
 
+def link_refusal(row: RequestRow, original: RequestRow) -> str | None:
+    """Why this request may not be linked to `original`, or None.
+
+    Linking copies this request's messages into the original, and a re-draft of the original
+    reads them as the thread. So both requests must belong to the same identified customer
+    account: a sender nobody has identified, or a website form's suggested account, could
+    otherwise change another customer's order."""
+    if not row.customer_id:
+        return (
+            f"Identify the customer of this request first. Linking copies its messages into "
+            f"{original.id}, so the sender must be confirmed as the same customer account."
+        )
+    if not original.customer_id:
+        return f"Identify the customer of {original.id} first, then link this request to it."
+    if row.customer_id != original.customer_id:
+        return (
+            f"{original.id} belongs to another customer account. Keep this request "
+            "separate, or correct its customer first."
+        )
+    return None
+
+
 def link_duplicate(deps: Deps, request_id: str) -> None:
     """Keep this conversation on the original request and never create a second order."""
     with deps.session() as session:
@@ -348,11 +391,9 @@ def link_duplicate(deps: Deps, request_id: str) -> None:
         if not row.duplicate_of or row.duplicate_resolved:
             raise Blocked("This request is not flagged as a possible duplicate.")
         original = get_row(session, row.duplicate_of, lock=True)
-        if row.customer_id and original.customer_id and row.customer_id != original.customer_id:
-            raise Blocked(
-                f"{original.id} belongs to another customer account. Keep this request "
-                "separate, or correct its customer first."
-            )
+        refusal = link_refusal(row, original)
+        if refusal:
+            raise Blocked(refusal)
         for m in list(session.query(MessageRow).filter(MessageRow.request_id == row.id)):
             session.add(
                 MessageRow(
@@ -443,16 +484,34 @@ def _send_and_wait(deps: Deps, request_id: str, text: str, kind: str, label: str
             session.commit()
             raise UpstreamFailed(f"The message could not be sent: {error}")
         if row.status not in LOCKED_STATUSES:
-            _mark_waiting(row, now)
+            _expect_answer(row, now, question=kind == "clarification")
         repo.add_event(session, now, label, request_id)
         session.commit()
 
 
-def _mark_waiting(row: RequestRow, now) -> None:
+def _expect_answer(row: RequestRow, now, *, question: bool) -> None:
+    """After a message to the customer, their next message on the thread continues this
+    request (`awaiting_reply`). Only a clarification question also blocks approval until
+    they answer (status `waiting`); a plain reply, such as a thank-you, does not."""
     row.awaiting_reply = True
-    row.status = "waiting"
-    row.approved = False
+    if question:
+        if row.status != "held":
+            row.status = "waiting"
+        row.approved = False
     row.updated_at = now
+
+
+def _last_sent_kind(session: Session, request_id: str) -> str | None:
+    return session.scalars(
+        select(MessageRow.kind)
+        .where(
+            MessageRow.request_id == request_id,
+            MessageRow.direction == "out",
+            MessageRow.status == "sent",
+            MessageRow.kind.in_(("clarification", "reply")),
+        )
+        .order_by(MessageRow.at.desc(), MessageRow.pk.desc())
+    ).first()
 
 
 def send_clarification(deps: Deps, request_id: str, text: str | None = None) -> None:
@@ -466,7 +525,36 @@ def send_clarification(deps: Deps, request_id: str, text: str | None = None) -> 
 
 
 def send_reply(deps: Deps, request_id: str, text: str) -> None:
-    _send_and_wait(deps, request_id, text, "reply", "Reply sent; waiting for a response")
+    """A plain message to the customer. Their answer continues this request, but the reply
+    does not block approval; a question that must be answered first is a clarification."""
+    _send_and_wait(deps, request_id, text, "reply", "Reply sent to the customer")
+
+
+def mark_answered(deps: Deps, request_id: str, note: str) -> None:
+    """The clerk records that the customer answered another way (a phone call, in person),
+    with a short note of the answer. Ends the wait for a reply on the thread."""
+    note = " ".join((note or "").split())
+    if not note:
+        raise Invalid("Write a short note of how the customer answered.")
+    if len(note) > MAX_ANSWER_NOTE:
+        raise Invalid(f"The note must be at most {MAX_ANSWER_NOTE} characters")
+
+    def change(session: Session, ctx: Ctx) -> str:
+        if not ctx.order.awaiting_reply and ctx.order.status != "waiting":
+            raise Blocked("This request is not waiting for the customer.")
+        ctx.order.awaiting_reply = False
+        if ctx.order.status == "waiting":
+            ctx.order.status = "open"
+        ctx.order.approved = False
+        return f"Clerk recorded that the customer answered outside the thread: {note}"
+
+    _edit(deps, request_id, change)
+
+
+def resolve_reconciliation(deps: Deps, request_id: str, erp_order_number: str | None) -> None:
+    """The clerk's answer after checking the ERP: the number of the order kept there for
+    this request, or None when no valid order exists and the request is to be reopened."""
+    handoff.resolve_reconciliation(deps, request_id, erp_order_number)
 
 
 def retry_confirmation(deps: Deps, request_id: str) -> None:
@@ -484,4 +572,5 @@ def redraft(deps: Deps, request_id: str) -> None:
         ensure_editable(row, deps.clock())
         repo.add_event(session, deps.clock(), "AI draft requested by the clerk", request_id)
         session.commit()
-    drafting.draft(deps, request_id)
+    with acting_as(SYSTEM):  # the clerk asked; the draft itself is the system's work
+        drafting.draft(deps, request_id)

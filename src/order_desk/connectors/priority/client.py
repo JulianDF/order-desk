@@ -15,6 +15,7 @@ A failed login is never retried here. The docs describe a lock after 3 failed at
 
 import json
 import re
+import secrets
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
@@ -27,6 +28,36 @@ from order_desk.connectors.base import ErpRejected, ErpUnavailable
 # MAXFORMLINES before). A page size below that keeps every page complete.
 DEFAULT_PAGE_SIZE = 500
 MAX_PAGES = 10_000  # guard against a server that ignores $skip and repeats a page
+JSON_BODY = {"Content-Type": "application/json"}
+
+
+def dumps(body: Any) -> str:
+    """JSON text in which every Decimal is written as the exact number it holds.
+
+    The standard encoder only knows floats, and a price such as 0.1 + 0.2 or one with more
+    digits than a double holds would reach the ERP rounded. Each Decimal is replaced by a
+    unique placeholder string, which is then swapped for the Decimal's own digits.
+    """
+    numbers: dict[str, str] = {}
+    nonce = secrets.token_hex(8)  # no string in the body can equal a placeholder
+
+    def mark(node: Any) -> Any:
+        if isinstance(node, Decimal):
+            if not node.is_finite():
+                raise ValueError(f"{node} is not a JSON number")
+            token = f"__decimal_{nonce}_{len(numbers)}__"
+            numbers[f'"{token}"'] = format(node, "f")
+            return token
+        if isinstance(node, dict):
+            return {key: mark(value) for key, value in node.items()}
+        if isinstance(node, (list, tuple)):
+            return [mark(value) for value in node]
+        return node
+
+    text = json.dumps(mark(body), ensure_ascii=False)
+    for token, digits in numbers.items():
+        text = text.replace(token, digits, 1)
+    return text
 
 
 class PriorityClient:
@@ -74,10 +105,10 @@ class PriorityClient:
         return self._send("GET", path, params=params)
 
     def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        return self._send("POST", path, json=body)
+        return self._send("POST", path, content=dumps(body), headers=JSON_BODY)
 
     def patch(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        return self._send("PATCH", path, json=body)
+        return self._send("PATCH", path, content=dumps(body), headers=JSON_BODY)
 
     def get_all(self, path: str, params: dict[str, str] | None = None) -> Iterator[dict[str, Any]]:
         """Yield every record of a collection, paging with $top and $skip.
@@ -149,9 +180,9 @@ def _texts(node: Any) -> list[str]:
 def error_message(response: httpx.Response) -> str:
     """The ERP's message from an error body.
 
-    A business-rule failure on a write answers 400 with the form's interface errors. Seen
-    against a 19.x+ server: a JSON body shaped like the XML payload,
-    {"FORM": {"InterfaceErrors": {"text": "..."}}}, where `text` may also be a list. Older
+    A business-rule failure on a write answers 400 with the form's interface errors. Servers
+    from 19.x on are expected to send a JSON body shaped like the XML payload,
+    {"FORM": {"InterfaceErrors": {"text": "..."}}}, where `text` may also be a list; older
     servers return the XML itself (<InterfaceErrors><text>...). Other errors use the OData
     shape {"error": {"message": ...}}. The text is in the API user's language. A proxy in
     front of the server can answer with an HTML page, which is reduced to its text.

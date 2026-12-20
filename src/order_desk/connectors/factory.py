@@ -5,6 +5,8 @@ a channel may be missing: that part is simply off. Nothing here calls a remote s
 """
 
 from dataclasses import dataclass, field
+from datetime import timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from order_desk.auth import ConfigError
 from order_desk.config import Settings
@@ -76,6 +78,21 @@ def _priority(settings: Settings) -> ErpConnector:
         options["part_filter"] = settings.priority_part_filter
     if settings.priority_currency:
         options["currency"] = settings.priority_currency
+    if settings.priority_order_stock_lag_hours < 0:
+        raise ConfigError("PRIORITY_ORDER_STOCK_LAG_HOURS must not be negative.")
+    options["order_stock_lag"] = timedelta(hours=settings.priority_order_stock_lag_hours)
+    zone = settings.priority_timezone.strip()
+    if zone:
+        try:
+            options["timezone"] = ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ConfigError(
+                f"PRIORITY_TIMEZONE {zone!r} is not a known time zone (use a name such as "
+                "Asia/Jerusalem or Europe/London)."
+            ) from exc
+    key = tuple(k.strip() for k in settings.priority_stock_key.split(",") if k.strip())
+    if key:
+        options["stock_key"] = key
     return PriorityConnector(client, **options)
 
 
@@ -95,7 +112,10 @@ def make_channels(settings: Settings) -> dict[str, ChannelConnector]:
         )
 
         channels["whatsapp"] = WhatsAppConnector(
-            *whatsapp, graph_version=settings.whatsapp_graph_version or DEFAULT_GRAPH_VERSION
+            *whatsapp,
+            graph_version=settings.whatsapp_graph_version or DEFAULT_GRAPH_VERSION,
+            confirmation_template=settings.whatsapp_confirmation_template,
+            template_language=settings.whatsapp_template_language,
         )
     elif any(v.strip() for v in whatsapp):
         raise ConfigError(
@@ -114,16 +134,20 @@ def make_channels(settings: Settings) -> dict[str, ChannelConnector]:
         security = settings.smtp_security.strip().lower() or "starttls"
         if security not in ("starttls", "ssl", "none"):
             raise ConfigError("SMTP_SECURITY must be starttls, ssl or none.")
-        channels["email"] = MailboxConnector(
-            settings.mailbox_webhook_secret,
-            smtp_host=settings.smtp_host,
-            smtp_port=settings.smtp_port,
-            smtp_username=settings.smtp_username,
-            smtp_password=settings.smtp_password,
-            from_address=settings.smtp_from,
-            security=security,
-            require_timestamp=settings.mailbox_require_timestamp,
-        )
+        try:
+            channels["email"] = MailboxConnector(
+                settings.mailbox_webhook_secret,
+                smtp_host=settings.smtp_host,
+                smtp_port=settings.smtp_port,
+                smtp_username=settings.smtp_username,
+                smtp_password=settings.smtp_password,
+                from_address=settings.smtp_from,
+                security=security,
+                require_timestamp=settings.mailbox_require_timestamp,
+                trust_sender=settings.mailbox_trust_sender,
+            )
+        except ValueError as exc:
+            raise ConfigError(f"Mailbox configuration: {exc}.") from exc
     return channels
 
 
@@ -133,7 +157,11 @@ def make_model(settings: Settings) -> Extractor | None:
         return None
     try:
         return make_extractor(
-            settings.llm_provider, settings.llm_model, settings.llm_api_key, settings.llm_base_url
+            settings.llm_provider,
+            settings.llm_model,
+            settings.llm_api_key,
+            settings.llm_base_url,
+            token_limit_param=settings.llm_token_limit_param.strip(),
         )
     except ValueError as exc:
         raise ConfigError(f"Model configuration: {exc}.") from exc

@@ -5,10 +5,10 @@ from desk_helpers import OLIVE_EMAIL, message, receive
 from sqlalchemy import func, select
 
 from fakes import FakeExtractor, line
+from order_desk.contacts import phones_match
 from order_desk.extraction.base import Draft
 from order_desk.service import actions, intake
 from order_desk.service.deps import Blocked
-from order_desk.service.intake import phones_match
 from order_desk.service.views import request_detail
 from order_desk.store.tables import MessageRow, RequestRow
 
@@ -55,11 +55,17 @@ def test_request_ids_are_prefix_and_running_number(make_deps):
     ],
 )
 def test_phone_formats(a, b, same):
-    assert phones_match(a, b) is same
+    assert phones_match(a, b, "972") is same
+
+
+def test_national_number_needs_a_country_code_to_match_an_international_one():
+    assert phones_match("+972555010001", "0555010001") is False
+    assert phones_match("0555010001", "055-501-0001") is True
 
 
 def test_known_sender_is_recognised_in_any_phone_format(make_deps):
     deps = make_deps(FakeExtractor(_drafts()))
+    deps.intake_policy = intake.IntakePolicy(phone_country_code="972")
     rid = receive(deps, message(FIRST, sender="0555010001"))
     assert request_detail(deps, rid)["customer"]["id"] == "carmel"
 

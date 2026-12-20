@@ -112,7 +112,11 @@ def test_held_request_cannot_be_handed_off_and_reopens_to_waiting(make_deps):
         handoff.handoff(deps, rid)
     actions.reopen(deps, rid)
     assert request_detail(deps, rid)["status"] == "open"
-    actions.send_reply(deps, rid, "Anything else?")
+    actions.send_reply(deps, rid, "Anything else?")  # a plain reply does not block
+    actions.hold(deps, rid)
+    actions.reopen(deps, rid)
+    assert request_detail(deps, rid)["status"] == "open"
+    actions.send_clarification(deps, rid, "Which colour?")  # a question does
     actions.hold(deps, rid)
     actions.reopen(deps, rid)
     assert request_detail(deps, rid)["status"] == "waiting"

@@ -50,7 +50,7 @@ def brand_router(data_dir: str | Path, require_login: Callable[..., Any]) -> API
         logo = store.logo()
         headers = {
             "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
             "Content-Disposition": "inline",
             **_NO_CACHE,
         }

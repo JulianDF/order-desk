@@ -71,8 +71,15 @@ def test_anthropic_request_uses_structured_output_not_forced_tool():
     assert fmt["schema"]["additionalProperties"] is False
     assert "tools" not in call and "tool_choice" not in call
     assert call["max_tokens"] >= 4096
-    content = call["messages"][0]["content"]
-    assert "price" not in content.lower() and "stock" not in content.lower()
+    catalog, request = call["messages"][0]["content"]
+    # The catalog comes first and is marked for prompt caching; the request follows.
+    assert catalog["text"].startswith("Catalog:") and catalog["cache_control"] == {
+        "type": "ephemeral"
+    }
+    assert "cache_control" not in request and "Thread" in request["text"]
+    for block in (catalog, request):
+        low = block["text"].lower()
+        assert "price" not in low and "stock" not in low
 
 
 def test_anthropic_recorded_reply_shape():

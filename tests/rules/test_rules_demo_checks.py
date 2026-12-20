@@ -139,8 +139,16 @@ def test_unknown_customer_and_stale_stock_block(world, request_id, reason):
 def test_pending_reply_blocks(world):
     o = world.order("K-1041")
     o.awaiting_reply = True
+    o.status = "waiting"  # a clarification question is open
     world.approve(o)
     assert _block(world, o) == "Waiting for customer clarification"
+
+
+def test_plain_reply_without_a_question_does_not_block(world):
+    o = world.order("K-1041")
+    o.awaiting_reply = True  # the next message continues the thread, nothing is asked
+    world.approve(o)
+    assert _block(world, o) is None
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,8 @@
 from datetime import timedelta
 from decimal import Decimal
 
+import pytest
+
 from order_desk.domain import Line, Order, Product
 from order_desk.rules import base_units as units_of
 from order_desk.rules import (
@@ -32,7 +34,9 @@ def test_price_factor_rounds_half_up_to_three_decimals():
     assert price_with_factor(Decimal("0.0025"), Decimal("1")) == Decimal("0.003")
     assert price_with_factor(Decimal("0.0025"), Decimal("0.5")) == Decimal("0.001")
     assert price_with_factor(Decimal("0.10"), None) == Decimal("0.100")
-    assert price_with_factor(Decimal("0.10"), Decimal("0")) == Decimal("0.100")
+    for bad in ("0", "-1", "NaN", "Infinity"):
+        with pytest.raises(ValueError):
+            price_with_factor(Decimal("0.10"), Decimal(bad))
 
 
 def test_line_amount_rounds_half_up_to_two_decimals():

@@ -9,20 +9,14 @@ from order_desk.config import Settings, get_settings
 from order_desk.connectors.factory import Connectors
 from order_desk.service.deps import run_now
 
-ENV_VARS = [
-    "DATABASE_URL", "SECRET_KEY", "ADMIN_USERNAME", "ADMIN_PASSWORD", "DATA_DIR",
-    "LLM_PROVIDER", "LLM_MODEL", "LLM_API_KEY", "LLM_BASE_URL", "ERP_PROVIDER",
-    "PRIORITY_BASE_URL", "PRIORITY_USERNAME", "PRIORITY_PASSWORD",
-    "WHATSAPP_VERIFY_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_ACCESS_TOKEN",
-    "WHATSAPP_PHONE_NUMBER_ID", "WEBFORM_SECRET", "MAILBOX_WEBHOOK_SECRET",
-    "PRIORITY_TOKEN", "PRIORITY_APP_ID", "PRIORITY_APP_KEY", "PRIORITY_TIMEOUT",
-    "PRIORITY_REFERENCE_FIELD", "PRIORITY_BASE_PRICE_LIST", "PRIORITY_WAREHOUSES",
-    "PRIORITY_PART_FILTER", "PRIORITY_CURRENCY", "WHATSAPP_GRAPH_VERSION",
-    "WEBFORM_REQUIRE_TIMESTAMP", "MAILBOX_REQUIRE_TIMESTAMP", "SMTP_HOST", "SMTP_PORT",
-    "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_SECURITY", "STOCK_MAX_AGE_MINUTES",
-    "MAX_LINE_QTY", "REQUEST_ID_PREFIX", "CURRENCY", "COOKIE_SECURE", "PUBLISHED_BIND",
-    "CATALOG_LINKS_FILE", "HANDOFF_RETRY_WAIT_SECONDS",
-]  # fmt: skip
+# Every setting's variable, so a value in the developer's shell never reaches a test.
+ENV_VARS = sorted(
+    {name.upper() for name in Settings.model_fields if name != "demo_mode_setting"} | {"DEMO_MODE"}
+)
+
+# Values long enough for the checks outside demo mode.
+PROD_PASSWORD = "s3cret-pass-long"
+PROD_SECRET = "k" * 32
 
 
 @pytest.fixture(autouse=True)
@@ -100,7 +94,9 @@ def demo_client(make_settings):
 def prod_client(make_settings):
     from fakes import FakeErp
 
-    settings = make_settings(erp_provider="priority", admin_password="s3cret-pass", secret_key="k")
+    settings = make_settings(
+        erp_provider="priority", admin_password=PROD_PASSWORD, secret_key=PROD_SECRET
+    )
     connectors = Connectors(erp=FakeErp(), erp_name="fake")
     with TestClient(create_app(settings, connectors=connectors, runner=run_now)) as client:
         yield client
