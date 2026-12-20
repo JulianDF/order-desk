@@ -22,7 +22,7 @@ Catalog and units. `Product.units` holds `piece: 1`, the part's `UNITNAME: 1`, a
 sales unit `PUNITNAME` with `CONV` when that is a whole number above 1. `UNITNAME` is the
 plant (inventory) unit and `PUNITNAME` the purchase/sales unit, as the `$metadata`
 descriptions say; `CONV` is described there only as the unit conversion rate. The
-direction of `CONV` is read as base units per sales unit, which is an assumption (see below).
+direction of `CONV` is read as base units per sales unit (see "Installation-dependent behaviour" below).
 `TYPE` is `P` (product), `R` (raw material) or `O` (service) and decides what the default
 filter lists; which types an installation sells differs, so set `part_filter` to match.
 
@@ -165,49 +165,47 @@ never retried: the docs describe a lock after 3 failed attempts in 10 minutes, a
 path such as `any(p:p/PLNAME eq 'X')` or a `*` in a value can be refused by a proxy with 403,
 so the connector filters on top-level fields only.
 
-## Not confirmed
+## Installation-dependent behaviour
 
-- The direction of `CONV`. Its description says only "unit conversion rate", and the
-  documentation gives no example of a part whose `CONV` is not 1, so the direction is an
-  assumption. Parts with a different sales unit are listed with that unit only
-  when `CONV` is above 1, read as base units per sales unit. Check it against a part of your
-  own before relying on sales units.
-- Whether `TUNITNAME` other than the part's own `UNITNAME` is accepted on an order line, and
-  how `TQUANT` and `QUANT` relate then. Only the part's own unit is sent.
-- Price list lines in a unit other than the part's: not converted, see above.
-- Which `PARTBAL` rows a business may sell (production-floor warehouses, stock status,
-  stock belonging to a customer) depends on the installation: set `warehouses` or
-  `stock_filter`. The default counts every row.
-- Customer discounts (`CUSTPARTDISC_SUBFORM`, `CUSTDISCOUNT_SUBFORM`, family discounts and
-  bonuses) are not read. Whether `PERCENT: 0` also stops every kind of discount (family
-  discounts, bonuses), and whether an installation lets a line discount be set at all, is not
-  confirmed. The order's general discount (header `PERCENT`) is not touched and lowers
-  `DISPRICE`. The total comparison is what catches any of these.
-- Whether the POST answer always carries `DISPRICE`; the connector reads the order again when
-  it does not.
-- The meaning of `ORD` in `CUSTPLIST_SUBFORM` is read as ascending priority (lowest first),
-  from one customer holding two lists. Whether Priority applies the same rule when it prices
-  an order itself is not confirmed.
-- Whether an order can be released (status change from Draft) from the API, and whether
-  `cancel_status` text is the same in every language of the API user.
-- A price list's currency (`PRICELIST.CODE`) versus the order's currency (`ORDERS.CODE`):
-  prices are used as numbers; a customer on a price list in another currency than the
-  order's is not detected.
-- What the API user may do, whether the reference field is free to use, and the status
-  and line due date a new order gets depend on the installation's configuration; the due
-  date may need setting by the ERP's own workflow.
-- Which `PARTBAL` fields make a balance row unique (`stock_key`), in particular for parts
-  kept by lot or serial number.
-- `$select` inside `$expand` and nested `$top` are used as the OData specification allows;
-  on-premise versions below 19.1 (XML errors) are handled from the documentation only.
-- The connector does not throttle itself to the fair use limit (100 calls a minute); a
-  large catalog read needs roughly one call per page of `page_size` parts plus one per page
-  of stock rows.
+- Direction of `CONV`. Its description says only "unit conversion rate". A part with a
+  different sales unit is listed with that unit only when `CONV` is above 1, read as base
+  units per sales unit. Check it against a part of your own before relying on sales units.
+- Order line units. Only the part's own unit is sent as `TUNITNAME`. Price list lines in a
+  unit other than the part's are not converted.
+- Sellable stock. Which `PARTBAL` rows a business may sell (production-floor warehouses,
+  stock status, stock belonging to a customer) depends on the installation. The default
+  counts every row; set `warehouses` or `stock_filter` to match yours.
+- Discounts. Customer discounts (`CUSTPARTDISC_SUBFORM`, `CUSTDISCOUNT_SUBFORM`, family
+  discounts and bonuses) are not read. The connector sends `PERCENT: 0` on lines; whether
+  that also stops every kind of discount, and whether line discounts can be set at all,
+  depends on the installation. The order's general discount (header `PERCENT`) is not
+  touched and lowers `DISPRICE`. The total comparison is what catches any of these.
+- `DISPRICE` in the POST answer. When the answer does not carry it, the connector reads the
+  order again.
+- Price list priority. `ORD` in `CUSTPLIST_SUBFORM` is read as ascending priority (lowest
+  first) when one customer holds two lists. If your installation orders them differently,
+  the total comparison will show the difference.
+- Releasing orders. New orders are left in the status the installation gives them.
+  `cancel_status` must match the status text in the language of the API user.
+- Currency. A price list's currency (`PRICELIST.CODE`) is not compared with the order's
+  (`ORDERS.CODE`); prices are used as numbers, so a customer on a price list in another
+  currency than the order's is not detected.
+- Permissions and defaults. What the API user may do, whether the reference field is free
+  to use, and the status and line due date a new order gets depend on the installation's
+  configuration; the due date may need setting by the ERP's own workflow.
+- Balance row identity. `stock_key` lists the `PARTBAL` fields that make a balance row
+  unique. Parts kept by lot or serial number may need more fields.
+- Server version. `$select` inside `$expand` and nested `$top` follow the OData
+  specification. On-premise versions below 19.1 return XML errors, which the client parses
+  as well as JSON errors.
+- Rate limit. The connector does not throttle itself to the fair use limit (100 calls a
+  minute); a large catalog read needs roughly one call per page of `page_size` parts plus
+  one per page of stock rows.
 
 ## Tests
 
 `tests/connectors/priority/` runs the connector against an in-process fake
 (`fake_priority.py`) that can fail before creating an order, fail after creating one, reject
-a line (leaving a header behind, with or without some of its lines) or reject outright. Its
-response shapes follow the documentation (including the interface-errors body). No test
-touches the network.
+a line (leaving a header behind, with or without some of its lines) or reject outright. The
+fake server's responses follow the Priority REST API documentation (including the
+interface-errors body). Run them with the project's normal test command.

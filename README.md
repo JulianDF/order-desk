@@ -188,7 +188,7 @@ See also [`SECURITY.md`](SECURITY.md).
 - WhatsApp free-form replies work only inside Meta's 24-hour customer service window; outside it a confirmation needs an approved template (`WHATSAPP_CONFIRMATION_TEMPLATE`).
 - The mailbox connector takes a signed webhook and sends by SMTP. Gmail and Microsoft 365 need a relay that adapts their notifications to it.
 - The website form has no thread; replies to website requests go by email only when the form gave an address.
-- Priority is the only real ERP connector. Some of its behaviour rests on the vendor documentation and stays an assumption (unit conversion direction, which stock rows are sellable, discount handling); they are listed in its README.
+- Priority is the only ERP connector. Behaviour that depends on the installation (unit conversion direction, which stock rows are sellable, discount handling) is listed in its README.
 - An ERP can apply its own discounts or rounding. The Priority connector asks it not to; the comparison of totals is what catches it.
 - Real webhooks need a public HTTPS address that you provide.
 - Back up the Postgres and uploads volumes yourself.

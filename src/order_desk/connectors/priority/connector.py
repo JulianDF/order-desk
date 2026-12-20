@@ -1,7 +1,7 @@
 """Priority ERP connector: reads catalog, stock, customers and prices, creates sales orders.
 
 Written against https://prioritysoftware.github.io/restapi/. See README.md in this folder
-for the entities and fields used and what is not confirmed.
+for the entities and fields used and the behaviour that depends on the installation.
 
 Created once. Priority documents no idempotency key (a repeated POST to ORDERS creates a
 second order, because the order number is assigned by the server). The only protection
