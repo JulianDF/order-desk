@@ -94,6 +94,9 @@ class RequestRow(Base):
 
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    # Raised by one on every change a clerk could be looking at (see store/versioning.py).
+    # A save made from an older view carries the number it saw and is refused.
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     lines: Mapped[list["LineRow"]] = relationship(
         order_by="LineRow.position", cascade="all, delete-orphan", lazy="selectin"
@@ -234,6 +237,11 @@ class ConnectionRow(Base):
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
     last_error: Mapped[str] = mapped_column(Text, default="")
     last_error_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+
+# Set when demo mode seeds the database (see service/demo.py); cleared when the database is first
+# started outside demo mode.
+SEEDED_MARKER = "demo_seeded"
 
 
 class CounterRow(Base):

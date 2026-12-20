@@ -44,7 +44,7 @@ def test_login_success_then_protected_routes_work(demo_client):
     cookie = response.headers["set-cookie"].lower()
     assert "httponly" in cookie
     assert "samesite=lax" in cookie
-    assert demo_client.get("/api/me").json() == {"username": "admin"}
+    assert demo_client.get("/api/me").json() == {"username": "admin", "role": "admin"}
     assert demo_client.get("/").status_code == 200
 
 
@@ -90,8 +90,11 @@ def test_demo_mode_logs_a_clear_line(make_settings, caplog):
 
 def test_inferred_demo_mode_refuses_connector_variables(make_settings):
     with pytest.raises(ConfigError) as exc:
-        create_app(make_settings(priority_base_url="https://erp.test", smtp_host="smtp.test",
-                                 llm_model="m"))
+        create_app(
+            make_settings(
+                priority_base_url="https://erp.test", smtp_host="smtp.test", llm_model="m"
+            )
+        )
     message = str(exc.value)
     assert "PRIORITY_BASE_URL" in message and "SMTP_HOST" in message and "LLM_MODEL" in message
 
@@ -200,7 +203,8 @@ def test_brand_delete_without_the_header_is_refused(logged_in):
 
 def test_cross_origin_post_is_refused_even_with_the_header(demo_client):
     r = demo_client.post(
-        "/login", json={"username": "admin", "password": "admin"},
+        "/login",
+        json={"username": "admin", "password": "admin"},
         headers={"Origin": "https://evil.example"},
     )
     assert r.status_code == 403
@@ -208,12 +212,14 @@ def test_cross_origin_post_is_refused_even_with_the_header(demo_client):
 
 def test_cross_site_fetch_metadata_is_refused(demo_client):
     r = demo_client.post(
-        "/login", json={"username": "admin", "password": "admin"},
+        "/login",
+        json={"username": "admin", "password": "admin"},
         headers={"Sec-Fetch-Site": "cross-site"},
     )
     assert r.status_code == 403
     same_site = demo_client.post(
-        "/login", json={"username": "admin", "password": "admin"},
+        "/login",
+        json={"username": "admin", "password": "admin"},
         headers={"Sec-Fetch-Site": "same-site"},
     )
     assert same_site.status_code == 403
@@ -221,7 +227,8 @@ def test_cross_site_fetch_metadata_is_refused(demo_client):
 
 def test_same_origin_browser_post_is_accepted(demo_client):
     r = demo_client.post(
-        "/login", json={"username": "admin", "password": "admin"},
+        "/login",
+        json={"username": "admin", "password": "admin"},
         headers={"Origin": "https://testserver", "Sec-Fetch-Site": "same-origin"},
     )
     assert r.status_code == 200
@@ -239,7 +246,9 @@ def test_webhooks_are_exempt_from_the_header_rule(make_settings):
     from fakes import FakeErp
 
     settings = make_settings(
-        erp_provider="priority", webform_secret="shh", admin_password="s3cret-pass-long",
+        erp_provider="priority",
+        webform_secret="shh",
+        admin_password="s3cret-pass-long",
         secret_key="k" * 32,
     )
     app = create_app(settings, connectors=Connectors(erp=FakeErp(), erp_name="fake"))
@@ -283,7 +292,10 @@ def test_cookie_is_secure_by_default_outside_demo_mode(make_settings):
 def test_cookie_secure_can_be_forced_either_way(make_settings):
     assert "secure" in _login_cookie(make_settings, cookie_secure="true")
     off = _login_cookie(
-        make_settings, prod=True, admin_password="s3cret-pass-long", secret_key="k" * 32,
+        make_settings,
+        prod=True,
+        admin_password="s3cret-pass-long",
+        secret_key="k" * 32,
         cookie_secure="false",
     )
     assert "secure" not in off

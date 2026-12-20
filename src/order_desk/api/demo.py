@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from order_desk.api.deps import DepsDep
+from order_desk.api.deps import AdminDep, DepsDep
 from order_desk.service import views
 
 router = APIRouter(prefix="/demo")
@@ -27,6 +27,6 @@ def simulate_arrival(request: Request, deps: DepsDep) -> dict[str, Any]:
 
 
 @router.post("/reset")
-def reset(request: Request, deps: DepsDep) -> dict[str, Any]:
+def reset(request: Request, deps: DepsDep, _: AdminDep) -> dict[str, Any]:
     _demo(request).reset(deps)
     return views.queue(deps)

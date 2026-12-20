@@ -42,6 +42,7 @@ from order_desk.service.context import (
     LOCKED_STATUSES,
     RECONCILE_EDIT,
     Ctx,
+    check_version,
     claim_held,
     create_unresolved,
     get_row,
@@ -273,11 +274,12 @@ class _LostClaim(Exception):
     """Another handoff took the claim over before the create call; nothing was sent."""
 
 
-def _claim(deps: Deps, request_id: str) -> Claim | None:
+def _claim(deps: Deps, request_id: str, expected_version: int | None = None) -> Claim | None:
     """Check the gates, fix the reference and record the attempt. None when the request
     already has an ERP order number (nothing more happens, even while the ERP is paused)."""
     with deps.session() as session:
         row = get_row(session, request_id, lock=True)
+        check_version(session, row, expected_version)
         if row.erp_order_number:
             return None
         if row.reconcile:
@@ -429,9 +431,10 @@ def _retry_wait(deps: Deps) -> timedelta:
     return timedelta(0) if deps.demo_mode else deps.handoff_retry_wait
 
 
-def handoff(deps: Deps, request_id: str) -> None:
-    """Create the ERP order once, then send the customer its number."""
-    claim = _claim(deps, request_id)
+def handoff(deps: Deps, request_id: str, expected_version: int | None = None) -> None:
+    """Create the ERP order once, then send the customer its number. With `expected_version`
+    the handoff is refused when the request changed after the caller loaded it."""
+    claim = _claim(deps, request_id, expected_version)
     if claim is None:
         return
     try:
@@ -719,7 +722,9 @@ def _reread_stock(deps: Deps, request_id: str, skus: list[str]) -> None:
         session.commit()
 
 
-def resolve_reconciliation(deps: Deps, request_id: str, erp_order_number: str | None) -> None:
+def resolve_reconciliation(
+    deps: Deps, request_id: str, erp_order_number: str | None, expected_version: int | None = None
+) -> None:
     """The clerk has checked the ERP. With a number: that order is this request's order, as
     it was sent; it is recorded and the confirmation waits for the clerk. Without: the ERP
     holds no live order for the request (any were cancelled there); the request is open
@@ -727,6 +732,7 @@ def resolve_reconciliation(deps: Deps, request_id: str, erp_order_number: str | 
     with deps.session() as session:
         row = get_row(session, request_id, lock=True)
         now = deps.clock()
+        check_version(session, row, expected_version)
         if not row.reconcile:
             raise Blocked("This request is not waiting for reconciliation with the ERP.")
         if claim_held(row, now):

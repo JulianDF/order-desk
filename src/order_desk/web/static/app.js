@@ -29,6 +29,8 @@ const st = {
   catalogTotal: null,
   submitted: [],
   connections: [],
+  users: [],
+  passwordUser: null,
   activity: [],
   customers: null,
   mobileDetail: false,
@@ -39,10 +41,15 @@ let toastTimer;
 let returnFocus;
 let searchTimer;
 let polling = false;
+// Raised each time an action's response replaces the shown request. A page load that began
+// before then is older than what is shown and is dropped (see loadDetail).
+let detailEpoch = 0;
 
 const channelLabels = { whatsapp: "WhatsApp", email: "Email", web: "Website" };
 const has = (d, name) => !!d && d.actions.includes(name);
 const demo = () => !!(st.app && st.app.demo_mode);
+// The server refuses admin endpoints for a clerk; the page just does not offer them.
+const isAdmin = () => !!(st.app && st.app.user && st.app.user.role === "admin");
 
 // ---------------------------------------------------------------- feedback
 
@@ -99,9 +106,13 @@ async function loadList() {
 
 async function loadDetail(id, { quiet = false } = {}) {
   if (!quiet) st.loadingDetail = true;
+  const epoch = detailEpoch;
   try {
     const d = await get(`/api/requests/${encodeURIComponent(id)}`);
-    if (st.selected === id) st.detail = d;
+    // An action answered while this was loading: its response is newer, and its version is
+    // the one the next action must send. A poll must never put an older version back.
+    const older = epoch !== detailEpoch && st.detail && st.detail.id === id;
+    if (st.selected === id && !older) st.detail = d;
   } finally {
     st.loadingDetail = false;
   }
@@ -151,7 +162,10 @@ async function selectRequest(id) {
 
 /** Replaces the shown request with an action's response and refreshes the list. */
 async function applyDetail(d) {
-  if (d && d.id === st.selected) st.detail = d;
+  if (d && d.id === st.selected) {
+    st.detail = d;
+    detailEpoch += 1;
+  }
   await loadList();
   if (st.view === "submitted") await loadSubmitted();
 }
@@ -206,14 +220,14 @@ function render() {
       <nav aria-label="Workspace">${nav.map(([v, label, count]) => h`<button aria-label="${label}${count !== "" ? ` ${count}` : ""}" class="nav-item ${st.view === v ? "active" : ""}" data-action="view" data-value="${v}" ${st.view === v ? trustedAttr("aria-current=\"page\"") : ""}>${icon(v)}<span>${label}</span>${count !== "" ? h`<small>${count}</small>` : ""}</button>`)}</nav>
       <div class="sidebar-bottom">
         <button class="nav-item" aria-label="Connections" data-action="connections">${icon("settings")}<span>Connections</span></button>
-        <button class="nav-item" aria-label="Branding" data-action="branding">${icon("palette")}<span>Branding</span></button>
+        ${isAdmin() ? h`<button class="nav-item" aria-label="Branding" data-action="branding">${icon("palette")}<span>Branding</span></button><button class="nav-item" aria-label="Users" data-action="users">${icon("users")}<span>Users</span></button>` : ""}
         <button class="nav-item" aria-label="Help" data-action="about">${icon("note")}<span>Help</span></button>
-        <div class="user"><span class="avatar">${initials(user)}</span><span>${user}<small>Order desk</small></span></div>
+        <div class="user"><span class="avatar">${initials(user)}</span><span>${user}<small>${isAdmin() ? "Admin" : "Clerk"}</small></span></div>
         <button class="nav-item logout-btn" aria-label="Log out" data-action="logout">${icon("logout")}<span>Log out</span></button>
       </div>
     </aside>
     <div class="workspace"><header class="topbar"><div class="breadcrumb">${b.name} <span>/</span><span class="desktop-page-name">${pages[st.view]}</span><select id="mobile-view" class="mobile-view" aria-label="Workspace page">${nav.map(([v]) => h`<option value="${v}" ${st.view === v ? trustedAttr("selected") : ""}>${{ inbox: "Inbox", submitted: "Submitted", catalog: "Catalog", activity: "Activity" }[v]}</option>`)}</select></div>
-      <div class="top-right">${demo() ? h`<span class="demo-badge">Demo mode</span>` : ""}<span class="date-label">${dateLabel()}</span>${demo() ? h`<button class="text-btn header-reset" data-action="reset">${icon("refresh")} Reset demo data</button>` : ""}<button class="help-button" data-action="about">${icon("note")} Help</button><button class="help-button" data-action="logout">${icon("logout")} Log out</button></div></header>
+      <div class="top-right">${demo() ? h`<span class="demo-badge">Demo mode</span>` : ""}<span class="date-label">${dateLabel()}</span>${demo() && isAdmin() ? h`<button class="text-btn header-reset" data-action="reset">${icon("refresh")} Reset demo data</button>` : ""}<button class="help-button" data-action="about">${icon("note")} Help</button><button class="help-button" data-action="logout">${icon("logout")} Log out</button></div></header>
       <main id="main" tabindex="-1">${st.view === "inbox" ? inbox() : st.view === "catalog" ? catalogView() : st.view === "submitted" ? submittedView() : activityView()}</main>
     </div></div>`);
   if (focusId) {
@@ -468,7 +482,27 @@ async function showConnections() {
 
 function renderConnections() {
   const detailText = (c) => (c.kind === "erp" ? "Stock, prices and order handoff" : "Incoming messages and replies");
-  dialog("Connections", h`<p class="modal-intro">Manage incoming channels and the ERP connection.</p><div class="connection-list">${st.connections.map((c) => h`<div>${icon(c.kind === "erp" ? "box" : c.name)}<span><strong>${c.label}</strong><small>${detailText(c)}${c.configured ? "" : " · Not configured"}${!demo() && c.provider ? ` · ${c.provider}` : ""}</small>${c.problem ? h`<small class="problem">${c.problem}</small>` : ""}</span><button class="btn ${c.paused ? "mint-btn" : ""}" data-action="toggleconnection" data-value="${c.name}" ${c.configured ? "" : trustedAttr("disabled")}>${c.paused ? "Reconnect" : "Pause"}</button><span class="status-dot ${c.paused || c.problem ? "paused" : ""}"></span></div>`)}</div>`, h`<button class="btn" data-action="branding">${icon("palette")} Branding</button><button class="btn dark" data-action="close">Close</button>`);
+  dialog("Connections", h`<p class="modal-intro">Manage incoming channels and the ERP connection.</p><div class="connection-list">${st.connections.map((c) => h`<div>${icon(c.kind === "erp" ? "box" : c.name)}<span><strong>${c.label}</strong><small>${detailText(c)}${c.configured ? "" : " · Not configured"}${!demo() && c.provider ? ` · ${c.provider}` : ""}</small>${c.problem ? h`<small class="problem">${c.problem}</small>` : ""}</span>${isAdmin() ? h`<button class="btn ${c.paused ? "mint-btn" : ""}" data-action="toggleconnection" data-value="${c.name}" ${c.configured ? "" : trustedAttr("disabled")}>${c.paused ? "Reconnect" : "Pause"}</button>` : ""}<span class="status-dot ${c.paused || c.problem ? "paused" : ""}"></span></div>`)}</div>`, h`${isAdmin() ? h`<button class="btn" data-action="branding">${icon("palette")} Branding</button>` : ""}<button class="btn dark" data-action="close">Close</button>`);
+}
+
+async function showUsers() {
+  const list = await attempt(() => get("/api/users"), { reload: false });
+  if (!list) return;
+  st.users = list;
+  renderUsers();
+}
+
+function renderUsers() {
+  dialog("Users", h`<p class="modal-intro">The admin login comes from the server settings. Clerks added here can work the desk but cannot change users, branding or connections.</p>
+    <div class="connection-list">${st.users.length ? st.users.map((u) => h`<div>${icon("users")}<span><strong>${u.username}</strong><small>Clerk · ${u.active ? "Active" : "Deactivated"}</small></span><button class="btn" data-action="userpassword" data-value="${u.id}">Reset password</button><button class="btn" data-action="toggleuser" data-value="${u.id}">${u.active ? "Deactivate" : "Reactivate"}</button><button class="btn" data-action="deleteuser" data-value="${u.id}">Delete</button><span class="status-dot ${u.active ? "" : "paused"}"></span></div>`) : h`<p>No users yet. Add the first one below.</p>`}</div>
+    <form id="user-form" class="form-grid" data-form="user"><strong>Add a user</strong><div class="form-row"><label>User name<input type="text" name="username" maxlength="64" required autocomplete="off" autofocus></label><label>Password<input type="password" name="password" minlength="12" maxlength="256" required autocomplete="new-password"></label></div><small>User name: 3 to 64 letters, digits, dot, dash, underscore or @. Password: at least 12 characters.</small><div id="user-error" class="form-error" role="alert"></div></form>`,
+  h`<button class="btn dark" type="submit" form="user-form">Add user</button><button class="btn" data-action="close">Close</button>`);
+}
+
+function showUserPassword(user) {
+  st.passwordUser = user.id;
+  dialog(`Reset password for ${user.username}`, h`<form id="userpw-form" class="form-grid" data-form="userpw"><p class="modal-intro">Signing in again is needed on every device this user is signed in on.</p><label>New password<input type="password" name="password" minlength="12" maxlength="256" required autocomplete="new-password" autofocus></label><div id="userpw-error" class="form-error" role="alert"></div></form>`,
+  h`<button class="btn" data-action="users">Back</button><button class="btn dark" type="submit" form="userpw-form">Reset password</button>`);
 }
 
 function showBranding() {
@@ -528,7 +562,7 @@ function showAnswered() {
 }
 
 function showAbout() {
-  dialog("Order desk help", h`<p>Review incoming requests, confirm the customer and check products, selling units and quantities against the original conversation.</p><p>Ask for clarification when information is missing. For shortages, review a compatible alternative and confirm the customer’s approval before proceeding.</p><p>Review all order lines, approve the handoff and create the ERP order. Use Connections to manage channels and Activity to follow the review history.</p>`, h`${demo() ? h`<button class="btn" data-action="reset">${icon("refresh")} Reset demo data</button>` : ""}<button class="btn dark" data-action="close">Close</button>`);
+  dialog("Order desk help", h`<p>Review incoming requests, confirm the customer and check products, selling units and quantities against the original conversation.</p><p>Ask for clarification when information is missing. For shortages, review a compatible alternative and confirm the customer’s approval before proceeding.</p><p>Review all order lines, approve the handoff and create the ERP order. Use Connections to manage channels and Activity to follow the review history.</p>`, h`${demo() && isAdmin() ? h`<button class="btn" data-action="reset">${icon("refresh")} Reset demo data</button>` : ""}<button class="btn dark" data-action="close">Close</button>`);
 }
 
 // ---------------------------------------------------------------- actions
@@ -536,9 +570,19 @@ function showAbout() {
 const lineOf = (id) => st.detail && st.detail.lines.find((x) => x.id === id);
 const base = () => `/api/requests/${encodeURIComponent(st.selected)}`;
 
+/** Adds the version of the request as the clerk last saw it, so the server refuses the save
+ * when a colleague (or the AI draft) changed the request since. Read when the call is made, so
+ * a call that waited for the previous action to finish carries the version that action left.
+ * After a refusal the page reloads the request and the next action uses its new version. */
+function withVersion(body) {
+  const d = st.detail;
+  if (!d || d.id !== st.selected) return body;
+  return { ...(body || {}), expected_version: d.version };
+}
+
 async function doAction(path, body, message) {
   const d = await attempt(async () => {
-    const result = await post(path, body);
+    const result = await post(path, withVersion(body));
     await applyDetail(result);
     return result;
   });
@@ -563,6 +607,31 @@ const handlers = {
     return "skip";
   },
   branding() { showBranding(); return "skip"; },
+  async users() { await showUsers(); return "skip"; },
+  userpassword(el) {
+    const user = st.users.find((x) => String(x.id) === el.dataset.value);
+    if (user) showUserPassword(user);
+    return "skip";
+  },
+  async toggleuser(el) {
+    const user = st.users.find((x) => String(x.id) === el.dataset.value);
+    if (!user) return "skip";
+    const done = await attempt(() => post(`/api/users/${user.id}/active`, { active: !user.active }), { reload: false });
+    if (done) { await showUsers(); toast(done.active ? "User reactivated." : "User deactivated."); }
+    return "skip";
+  },
+  deleteuser(el) {
+    const user = st.users.find((x) => String(x.id) === el.dataset.value);
+    if (!user) return "skip";
+    st.passwordUser = user.id;
+    confirmDialog(`Delete ${user.username}?`, "The account is removed and its sessions end. Past activity keeps the user name.", "Delete user", "deleteuserconfirm");
+    return "skip";
+  },
+  async deleteuserconfirm() {
+    const gone = await attempt(() => api("DELETE", `/api/users/${st.passwordUser}`), { reload: false });
+    if (gone) { await showUsers(); toast("User deleted."); }
+    return "skip";
+  },
   async uploadlogo() {
     const input = document.getElementById("logo-file");
     const file = input && input.files[0];
@@ -700,7 +769,7 @@ const handlers = {
   },
 };
 
-const NO_RENDER = new Set(["close", "about", "branding", "reset", "resetbrand", "clarify", "compose", "addline", "substitute", "duplicate", "handoff", "connections", "logout", "uploadlogo", "select", "export", "answered", "reconcilenone"]);
+const NO_RENDER = new Set(["close", "about", "branding", "reset", "resetbrand", "clarify", "compose", "addline", "substitute", "duplicate", "handoff", "connections", "users", "userpassword", "toggleuser", "deleteuser", "deleteuserconfirm", "logout", "uploadlogo", "select", "export", "answered", "reconcilenone"]);
 
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-action]");
@@ -733,12 +802,30 @@ document.addEventListener("submit", async (e) => {
       onError: (message) => { err.textContent = message; },
     });
     if (brand) { applyBrand(brand); closeDialog(); toast("Branding saved."); }
+  } else if (kind === "user") {
+    const data = new FormData(form);
+    const err = document.getElementById("user-error");
+    err.textContent = "";
+    const created = await attempt(() => post("/api/users", { username: data.get("username"), password: data.get("password") }), {
+      reload: false,
+      onError: (message) => { err.textContent = message; },
+    });
+    if (created) { await showUsers(); toast("User added."); }
+  } else if (kind === "userpw") {
+    const data = new FormData(form);
+    const err = document.getElementById("userpw-error");
+    err.textContent = "";
+    const done = await attempt(() => post(`/api/users/${st.passwordUser}/password`, { password: data.get("password") }), {
+      reload: false,
+      onError: (message) => { err.textContent = message; },
+    });
+    if (done) { await showUsers(); toast("Password reset."); }
   } else if (kind === "answered") {
     const note = String(new FormData(form).get("note") || "").trim();
     const err = document.getElementById("answered-error");
     if (!note) { err.textContent = "Write a short note of the answer."; return; }
     const d = await attempt(async () => {
-      const result = await post(`${base()}/answered`, { note });
+      const result = await post(`${base()}/answered`, withVersion({ note }));
       await applyDetail(result);
       return result;
     }, { onError: (message) => { err.textContent = message; } });

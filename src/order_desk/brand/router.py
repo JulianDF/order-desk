@@ -32,10 +32,16 @@ async def _read_limited_body(request: Request, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def brand_router(data_dir: str | Path, require_login: Callable[..., Any]) -> APIRouter:
+def brand_router(
+    data_dir: str | Path,
+    require_login: Callable[..., Any],
+    require_admin: Callable[..., Any] | None = None,
+) -> APIRouter:
+    """Reading the brand needs no login. Changing it needs `require_admin` (by default the
+    same dependency as `require_login`)."""
     store = BrandStore(data_dir)
     router = APIRouter()
-    protected = [Depends(require_login)]
+    protected = [Depends(require_admin or require_login)]
 
     @router.get("/brand.json")
     def get_brand() -> JSONResponse:

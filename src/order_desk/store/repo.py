@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+import order_desk.store.versioning  # noqa: F401  (raises requests.version on every change)
 from order_desk.actor import current_actor
 from order_desk.contacts import contact_keys
 from order_desk.domain import Customer, Product

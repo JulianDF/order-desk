@@ -17,6 +17,7 @@ from order_desk.connectors.base import ConnectorError
 from order_desk.service.catalog_links import apply_catalog_links
 from order_desk.service.context import (
     LOCKED_STATUSES,
+    check_version,
     ensure_editable,
     get_row,
     load,
@@ -157,6 +158,7 @@ def refresh_request(
     *,
     label: str | None = None,
     invalidate: bool = False,
+    expected_version: int | None = None,
 ) -> str | None:
     """Read stock and the customer's prices for the request's products and store them.
 
@@ -168,6 +170,7 @@ def refresh_request(
     """
     with deps.session() as session:
         row = get_row(session, request_id)
+        check_version(session, row, expected_version)
         if invalidate:
             ensure_editable(row, deps.clock())
         if repo.is_paused(session, "erp"):

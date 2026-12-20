@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Query
 
-from order_desk.api.deps import DepsDep, UserDep
+from order_desk.api.deps import AdminDep, DepsDep, PrincipalDep
 from order_desk.service import connections as connection_service
 from order_desk.service import erp_sync, views
 
@@ -14,15 +14,15 @@ ConnectionName = Literal["whatsapp", "email", "web", "erp"]
 
 
 @router.get("/me")
-def me(user: UserDep) -> dict[str, str]:
-    return {"username": user}
+def me(principal: PrincipalDep) -> dict[str, str]:
+    return {"username": principal.username, "role": principal.role}
 
 
 @router.get("/app")
-def app_info(user: UserDep, deps: DepsDep) -> dict[str, Any]:
+def app_info(principal: PrincipalDep, deps: DepsDep) -> dict[str, Any]:
     return {
         "demo_mode": deps.demo_mode,
-        "user": {"username": user},
+        "user": {"username": principal.username, "role": principal.role},
         "erp_provider": deps.erp_name,
         "model_configured": deps.extractor is not None,
         "channels": sorted(deps.channels),
@@ -59,13 +59,13 @@ def connections(deps: DepsDep) -> list[dict[str, Any]]:
 
 
 @router.post("/connections/{name}/pause")
-def pause(name: ConnectionName, deps: DepsDep) -> list[dict[str, Any]]:
+def pause(name: ConnectionName, deps: DepsDep, _: AdminDep) -> list[dict[str, Any]]:
     connection_service.set_paused(deps, name, True)
     return views.connections(deps)
 
 
 @router.post("/connections/{name}/resume")
-def resume(name: ConnectionName, deps: DepsDep) -> list[dict[str, Any]]:
+def resume(name: ConnectionName, deps: DepsDep, _: AdminDep) -> list[dict[str, Any]]:
     connection_service.set_paused(deps, name, False)
     return views.connections(deps)
 

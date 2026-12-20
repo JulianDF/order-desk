@@ -12,7 +12,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from order_desk.actor import SYSTEM, acting_as
@@ -26,12 +26,14 @@ from order_desk.service import drafting, erp_sync, intake
 from order_desk.service.context import get_row
 from order_desk.service.deps import Blocked, Deps, NotFound
 from order_desk.store import repo
-from order_desk.store.tables import CounterRow, MessageRow, RequestRow
+from order_desk.store import users as user_store
+from order_desk.store.sessions import RevokedSessionRow
+from order_desk.store.tables import SEEDED_MARKER, CounterRow, MessageRow, RequestRow
+from order_desk.store.users import UserRow
 
 ARRIVALS_COUNTER = "demo_arrivals"
-# Set when demo mode seeds the database. Reset drops every table, so it runs only on a
-# database that demo mode created, never on one that holds live data.
-SEEDED_MARKER = "demo_seeded"
+# SEEDED_MARKER (store.tables) is set when demo mode seeds the database. Reset drops every
+# table, so it runs only on a database that demo mode created, never on one that holds live data.
 CHANNELS = ("whatsapp", "email", "web")
 
 
@@ -225,7 +227,8 @@ class Demo:
 
     def reset(self, deps: Deps) -> None:
         """Drop every table, the simulated ERP's and the migration history included, migrate
-        the empty database to the latest revision and seed again.
+        the empty database to the latest revision and seed again. The accounts the admin
+        added are kept.
 
         Only in demo mode and only on a database demo mode seeded (see SEEDED_MARKER)."""
         if not deps.demo_mode:
@@ -233,11 +236,34 @@ class Demo:
         with deps.session() as session:
             if not is_demo_database(session):
                 raise Blocked("This database was not created by demo mode, so it is not reset.")
+        with deps.read_session() as session:
+            kept_users = [
+                {c.name: getattr(u, c.name) for c in UserRow.__table__.columns}
+                for u in user_store.all_users(session)
+            ]
+            # Logouts are kept too: a session ended before the reset must stay ended.
+            kept_revoked = [
+                {c.name: getattr(r, c.name) for c in RevokedSessionRow.__table__.columns}
+                for r in session.scalars(select(RevokedSessionRow))
+            ]
         self.erp.drop_tables(deps.engine)
         load_models()
         Base.metadata.drop_all(deps.engine)
         drop_version_table(deps.engine)
         upgrade_database(deps.engine)
+        # Accounts the admin added are not sample data: they stay, with their sessions and the
+        # logouts recorded so far.
+        with deps.engine.begin() as connection:
+            if kept_users:
+                connection.execute(UserRow.__table__.insert(), kept_users)
+                if connection.dialect.name == "postgresql":
+                    # The rows came back with their ids, so move the id sequence past them.
+                    connection.execute(
+                        text("SELECT setval(pg_get_serial_sequence('users', 'id'), :top)"),
+                        {"top": max(u["id"] for u in kept_users)},
+                    )
+            if kept_revoked:
+                connection.execute(RevokedSessionRow.__table__.insert(), kept_revoked)
         self.erp.create_tables(deps.engine)
         self.seed(deps)
 

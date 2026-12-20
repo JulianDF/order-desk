@@ -1,4 +1,5 @@
-"""Single admin user, signed HTTP-only session cookie, CSRF guard and login backoff."""
+"""The admin from the environment and the clerks the admin adds, signed HTTP-only session
+cookie, CSRF guard and login backoff."""
 
 import hashlib
 import hmac
@@ -6,6 +7,7 @@ import ipaddress
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
@@ -13,9 +15,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from order_desk.accounts import ROLE_ADMIN, ROLE_CLERK, Accounts, burn_time, session_token
 from order_desk.config import DEMO_PASSWORD, ConfigError, Settings, validate_settings
 from order_desk.db import read_session
 from order_desk.store import sessions as session_store
+from order_desk.store import users as user_store
+from order_desk.store.users import UserRow
 
 # ConfigError lives in config.py; connectors and tests import it from here too.
 
@@ -228,6 +233,19 @@ class LoginLimiter:
         return len(self._state)
 
 
+@dataclass(frozen=True)
+class Principal:
+    """Who is logged in: the admin from the environment, or a clerk added by the admin."""
+
+    username: str
+    role: str
+    user_id: int | None = None  # None for the environment admin
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == ROLE_ADMIN
+
+
 class AuthState:
     """Per-app session checks: credential-bound token, logout recorded in the database, login
     backoff."""
@@ -242,35 +260,75 @@ class AuthState:
         self.session_factory = session_factory
         self.clock = clock
         self.limiter = LoginLimiter()
+        self.accounts = Accounts(settings.admin_username)
 
     def credential_token(self) -> str:
-        """Derived from the username, password and secret: changing any of them ends sessions."""
+        """The admin's token, derived from the username, password and secret: changing any of
+        them ends the admin's sessions."""
         material = f"{self.settings.admin_username}\0{self.settings.admin_password}".encode()
         return hmac.new(self.settings.secret_key.encode(), material, hashlib.sha256).hexdigest()
 
-    def start(self, session: dict) -> None:
+    def authenticate(self, username: str, password: str) -> tuple[Principal, UserRow | None] | None:
+        """The principal for these credentials, or None.
+
+        The admin is compared exactly as before (digests of the fields, both always
+        evaluated). Every path, admin, clerk, wrong password, inactive or unknown user name,
+        costs one scrypt run, so the time does not tell which user names exist.
+        """
+        user_ok = hmac.compare_digest(_digest(username), _digest(self.settings.admin_username))
+        if user_ok:
+            burn_time(password)
+            pass_ok = hmac.compare_digest(_digest(password), _digest(self.settings.admin_password))
+            if not pass_ok:
+                return None
+            return Principal(self.settings.admin_username, ROLE_ADMIN), None
+        with read_session(self.session_factory) as db:
+            row = self.accounts.authenticate(db, username, password)
+        if row is None:
+            return None
+        return Principal(row.username, ROLE_CLERK, row.id), row
+
+    def start(self, session: dict, principal: Principal, row: UserRow | None = None) -> None:
         session.clear()
-        session["user"] = self.settings.admin_username
-        session["ct"] = self.credential_token()
+        session["user"] = principal.username
+        session["role"] = principal.role
+        if principal.is_admin:
+            session["ct"] = self.credential_token()
+        else:
+            assert row is not None
+            session["uid"] = principal.user_id
+            session["ct"] = session_token(self.settings.secret_key, row)
         session["sid"] = secrets.token_urlsafe(16)
         session["iat"] = int(self.clock())
 
-    def user(self, session: dict) -> str | None:
+    def user(self, session: dict) -> Principal | None:
         user = session.get("user")
-        if not user or not hmac.compare_digest(
-            str(session.get("ct", "")).encode(), self.credential_token().encode()
-        ):
+        if not user:
             return None
         if self.clock() - float(session.get("iat", 0)) > SESSION_MAX_AGE:
             return None
         sid = str(session.get("sid", ""))
         if not sid:
             return None
+        role = session.get("role")
+        presented = str(session.get("ct", "")).encode()
         # A read session: checking every request must not take SQLite's write lock.
         with read_session(self.session_factory) as db:
             if session_store.is_revoked(db, sid):
                 return None
-        return str(user)
+            if role == ROLE_ADMIN:
+                if not hmac.compare_digest(presented, self.credential_token().encode()):
+                    return None
+                return Principal(str(user), ROLE_ADMIN)
+            if role != ROLE_CLERK or not isinstance(session.get("uid"), int):
+                return None
+            row = user_store.get(db, session["uid"])
+            if row is None or not row.active or row.role != ROLE_CLERK:
+                return None
+            expected = session_token(self.settings.secret_key, row)
+            if not hmac.compare_digest(presented, expected.encode()):
+                return None
+            return Principal(row.username, ROLE_CLERK, row.id)
 
     def end(self, session: dict) -> None:
         sid = session.get("sid")
@@ -282,16 +340,34 @@ class AuthState:
         session.clear()
 
 
-def current_user(request: Request) -> str | None:
+def current_principal(request: Request) -> Principal | None:
     return request.app.state.auth.user(request.session)
 
 
-def require_user(request: Request) -> str:
+def current_user(request: Request) -> str | None:
+    principal = current_principal(request)
+    return principal.username if principal else None
+
+
+def require_principal(request: Request) -> Principal:
     """API dependency: 401 when not logged in."""
-    user = current_user(request)
-    if user is None:
+    principal = current_principal(request)
+    if principal is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    return user
+    return principal
+
+
+def require_user(request: Request) -> str:
+    """The logged-in user name; 401 when not logged in."""
+    return require_principal(request).username
+
+
+def require_admin(request: Request) -> Principal:
+    """API dependency: 401 when not logged in, 403 for a clerk."""
+    principal = require_principal(request)
+    if not principal.is_admin:
+        raise HTTPException(status_code=403, detail="Only the admin can do this")
+    return principal
 
 
 def _origin(url: str) -> tuple[str, str]:

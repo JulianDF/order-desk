@@ -160,6 +160,10 @@ def test_a_matching_database_without_history_is_adopted(engine):
     load_models()
     create_tables(engine)  # what startup did before migrations
     with engine.begin() as connection:
+        # That version had no user accounts and no request version yet; revisions 0002 and
+        # 0003 add them.
+        connection.execute(text("DROP TABLE users"))
+        connection.execute(text("ALTER TABLE requests DROP COLUMN version"))
         connection.execute(CounterRow.__table__.insert().values(name="kept", value=7))
 
     upgrade_database(engine)
@@ -228,3 +232,105 @@ def test_baseline_is_the_first_revision():
 
     script = ScriptDirectory.from_config(alembic_config())
     assert script.get_base() == BASELINE_REVISION
+
+
+# -- user accounts (revision 0002) -----------------------------------------------------------
+
+
+def test_a_fresh_database_gets_the_users_table(engine):
+    upgrade_database(engine)
+    columns = {c["name"] for c in inspect(engine).get_columns("users")}
+    assert {
+        "username",
+        "username_key",
+        "password_hash",
+        "role",
+        "active",
+        "token_version",
+    } <= columns
+    assert {"created_at", "updated_at"} <= columns
+    uniques = inspect(engine).get_unique_constraints("users")
+    assert [u["column_names"] for u in uniques] == [["username_key"]]
+
+
+def test_a_database_at_the_previous_revision_is_upgraded_and_keeps_its_data(engine):
+    from alembic import command
+
+    from order_desk.migrations import alembic_config
+
+    with engine.connect() as connection:
+        command.upgrade(alembic_config(connection), BASELINE_REVISION)
+        connection.commit()
+    assert current_revision(engine) == BASELINE_REVISION
+    assert "users" not in inspect(engine).get_table_names()
+    with engine.begin() as connection:
+        connection.execute(CounterRow.__table__.insert().values(name="kept", value=3))
+
+    upgrade_database(engine)
+
+    assert current_revision(engine) == _head() == "0003"
+    assert "users" in inspect(engine).get_table_names()
+    with engine.connect() as connection:
+        kept = connection.execute(select(CounterRow.value).where(CounterRow.name == "kept"))
+        assert kept.scalar_one() == 3
+
+
+def test_the_app_upgrades_a_database_at_the_previous_revision(make_settings):
+    from alembic import command
+
+    from order_desk.migrations import alembic_config
+
+    settings = make_settings()
+    engine = make_engine(settings)
+    with engine.connect() as connection:
+        command.upgrade(alembic_config(connection), BASELINE_REVISION)
+        connection.commit()
+    engine.dispose()
+    with TestClient(create_app(settings)) as client:
+        client.post("/login", json={"username": "admin", "password": "admin"})
+        r = client.post("/api/users", json={"username": "dana", "password": "clerk-password-1"})
+        assert r.status_code == 201
+
+
+# -- request version (revision 0003) ---------------------------------------------------------
+
+
+def _upgrade_to(engine, revision: str) -> None:
+    from alembic import command
+
+    from order_desk.migrations import alembic_config
+
+    with engine.connect() as connection:
+        command.upgrade(alembic_config(connection), revision)
+        connection.commit()
+
+
+def test_a_fresh_database_gets_the_request_version(engine):
+    upgrade_database(engine)
+    column = {c["name"]: c for c in inspect(engine).get_columns("requests")}["version"]
+    assert column["nullable"] is False
+    assert current_revision(engine) == "0003"
+
+
+def test_a_database_at_0002_keeps_its_requests_at_version_1(engine):
+    _upgrade_to(engine, "0002")
+    assert "version" not in {c["name"] for c in inspect(engine).get_columns("requests")}
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO requests (id, channel, sender, sender_key, sender_name, subject, "
+                "preview, thread, received_at, status, duplicate_resolved, awaiting_reply, "
+                "approved, drafting, quoted_references, suggested_clarification, owner, notes, "
+                "handoff_attempts, reconcile, confirmation, created_at, updated_at) VALUES "
+                "('R-1', 'email', 'a@b.c', 'a@b.c', '', '', '', '', '2026-12-20 10:00:00', "
+                "'open', false, false, false, 'drafted', '[]', '', '', '', 0, '', '', "
+                "'2026-12-20 10:00:00', '2026-12-20 10:00:00')"
+            )
+        )
+
+    upgrade_database(engine)
+
+    assert current_revision(engine) == "0003"
+    with engine.connect() as connection:
+        found = connection.execute(text("SELECT version FROM requests WHERE id = 'R-1'"))
+        assert found.scalar_one() == 1

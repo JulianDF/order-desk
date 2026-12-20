@@ -87,3 +87,7 @@ class Invalid(ServiceError):
 
 class UpstreamFailed(ServiceError):
     """The ERP or a channel failed or refused. What was recorded is already committed."""
+
+
+class StaleRequest(Blocked):
+    """The save was made from an outdated view of the request (`expected_version`)."""

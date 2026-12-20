@@ -12,6 +12,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 SYSTEM = "system"
+# Actor names that stand for no person. A user name may not match one, so a clerk's actions can
+# never be mistaken for automatic ones in the history.
+NON_PERSON_ACTORS = (SYSTEM,)
 
 _actor: ContextVar[str] = ContextVar("order_desk_actor", default=SYSTEM)
 

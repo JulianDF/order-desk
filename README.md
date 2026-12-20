@@ -79,7 +79,7 @@ Outside demo mode the app refuses to start without an ERP (`ERP_PROVIDER`), with
 | --- | --- | --- |
 | `DEMO_MODE` | `true` or `false`; see "Demo mode" | Optional |
 | `SECRET_KEY` | Signs session cookies, at least 32 characters. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"` | Outside demo mode |
-| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | The single admin login (username defaults to `admin`); password at least 12 characters | Password outside demo mode |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | The admin login (username defaults to `admin`); password at least 12 characters. The admin can add more users in the app (see below) | Password outside demo mode |
 | `DATABASE_URL`, `DATA_DIR` | Postgres URL; folder for uploads and the SQLite fallback | Optional. Compose sets both |
 | `POSTGRES_PASSWORD` | Compose only: password of the bundled Postgres (default `orderdesk`). Letters, digits, `-`, `_` and `.` only. Set it before the first start: the database keeps the first one | Optional, recommended |
 | `FORWARDED_ALLOW_IPS`, `PUBLIC_ORIGIN` | Reverse proxy settings; see "Behind a reverse proxy" | Behind a reverse proxy |
@@ -130,16 +130,26 @@ The stack has no TLS termination. Put it behind an HTTPS reverse proxy before ex
 - Set `PUBLIC_ORIGIN` to the address users open, such as `https://orders.example.com`, or have the proxy forward the original `Host` header. Browser requests that change data are checked against it.
 - Keep `COOKIE_SECURE` on automatic (secure) once the app is reached over HTTPS.
 
+### Users and roles
+
+The admin from `ADMIN_USERNAME` and `ADMIN_PASSWORD` is the bootstrap account. It is not stored in the database and its password comes only from the environment. In the Users dialog (sidebar, admin only) the admin adds clerk accounts: a user name (3 to 64 characters: letters, digits, dot, dash, underscore or @; unique ignoring case; not the admin's name) and a password of at least 12 characters. The admin can reset a password, deactivate and reactivate an account, and delete it. Passwords are stored as salted scrypt hashes.
+
+- A clerk can do everything the desk offers: the queue, drafts, clarifications and replies, approval, the ERP handoff and its retries, the catalog and activity views.
+- Only the admin can manage users and the brand kit, pause or resume connections, and reset the demo data. The server refuses these for a clerk (403) and the page does not show the controls.
+- Every event records the user name of whoever acted. Adding, resetting, deactivating and deleting users are events too.
+- Demo mode works the same way, and "Reset demo data" keeps the users and the logouts already recorded, so a session ended before a reset stays ended.
+- A database that demo mode seeded keeps its accounts only while it runs in demo mode. The first time it starts outside demo mode, every stored account is removed (one activity entry and a log line name them) and the demo marker is cleared. Accounts added after that are kept. Demo mode shows the `admin` / `admin` login on its page, so accounts made behind it are not trusted in a live installation. The sample requests stay in such a database; start a live installation on a new database.
+
 ### Network, data and branding
 
 - `APP_BIND` sets where Compose publishes the app. The default, `127.0.0.1:8000`, is reachable from the same machine only. Put the app behind HTTPS before exposing it.
 - The app container runs as an unprivileged user (uid 10001) and has a health check on `/healthz`. A `uploads` volume created by an earlier image that ran as root needs `docker compose run --rm --user root app chown -R 10001:10001 /data` once.
-- Failed logins add a growing delay for each client address and user name: after 5 free failures the wait doubles from 2 seconds up to 30, and an address with 25 failures is locked for a minute (429). The counters are in memory and reset on restart. Changing `ADMIN_PASSWORD`, `ADMIN_USERNAME` or `SECRET_KEY` ends all sessions, and signing out ends the session on the server too. Sessions last 12 hours.
+- Failed logins add a growing delay for each client address and user name: after 5 free failures the wait doubles from 2 seconds up to 30, and an address with 25 failures is locked for a minute (429). The counters are in memory and reset on restart. Changing `ADMIN_PASSWORD`, `ADMIN_USERNAME` or `SECRET_KEY` ends all sessions (a clerk's sessions end on a `SECRET_KEY` change; the others concern the admin), resetting a clerk's password or deactivating or deleting the account ends that clerk's sessions, and signing out ends the session on the server too. Sessions last 12 hours.
 - Browser requests that change data must carry `X-Requested-With: order-desk` and come from the same origin; webhooks are exempt because they are signed. JSON bodies are limited to 64 KB, webhook bodies to 1 MB. Responses carry a Content-Security-Policy and other security headers. The interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are switched off.
 - Data persists in two Compose volumes: `pgdata` (Postgres) and `uploads` (mounted at `/data`, which holds uploaded brand files). Back both up yourself.
 - Schema migrations (Alembic) are applied at startup.
 - The Docker image installs the runtime dependencies pinned in `requirements.lock`.
-- The look is white-label. In the Branding dialog you can set the name, colours and a logo. Logos may be PNG, JPEG, WebP or SVG, up to 1 MB. SVG files are sanitised on upload. The default look can be replaced.
+- The look is white-label. In the Branding dialog (admin only) you can set the name, colours and a logo. Logos may be PNG, JPEG, WebP or SVG, up to 1 MB. SVG files are sanitised on upload. The default look can be replaced.
 
 ## Development
 
@@ -178,8 +188,9 @@ Design notes are in [`docs/design.md`](docs/design.md) and the JSON API is descr
 
 See also [`SECURITY.md`](SECURITY.md).
 
-- One shared admin login. Events record the acting username, but there are no per-user accounts or roles.
+- One admin account, set in the environment, and clerk accounts the admin adds in the app (Users dialog). There are two roles only. There is no self-registration, no email flow and no self-service password change: the admin resets a password. Events record the acting user name.
 - A single app process is assumed: the draft queue and the login rate limiter are in memory.
+- Several clerks can work at once. Changes to a request are applied one at a time, and a save made from an outdated view is refused with a message and the request is reloaded. The page does not show a colleague's changes until your next action or a reload (except while an AI draft is pending).
 - No TLS termination in the stack. Run it behind an HTTPS reverse proxy.
 - Customer message text, email subjects, the customer's name and catalog entries are sent to the configured model provider. Choose the provider and its data terms accordingly.
 - The model only proposes lines and treats message text as data. It never sets prices, customers or stock. Whether a line is "certain" is the model's own judgement, which is why lines with any doubt need individual clerk review.

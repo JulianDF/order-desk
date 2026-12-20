@@ -145,8 +145,14 @@ def test_sidebar_follows_the_primary_colour():
 def test_removed_classes_are_gone_from_the_stylesheet():
     css = _text(Path(STATIC_DIR) / "styles.css")
     for name in (
-        "about-brand", "brand-mark", "demo-strip", "note-line", "queue-foot", "reply-draft",
-        "sidebar-note", "simulation-caption",
+        "about-brand",
+        "brand-mark",
+        "demo-strip",
+        "note-line",
+        "queue-foot",
+        "reply-draft",
+        "sidebar-note",
+        "simulation-caption",
     ):
         assert f".{name}" not in css
 

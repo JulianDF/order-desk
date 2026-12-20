@@ -16,15 +16,16 @@ from sqlalchemy import select
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import StaticFiles
 
+from order_desk.accounts import retire_demo_accounts
 from order_desk.api import api_router, install_error_handlers
 from order_desk.auth import (
     SESSION_MAX_AGE,
     AuthState,
     CsrfMiddleware,
     check_bind,
-    check_credentials,
     cookie_secure,
     current_user,
+    require_admin,
     require_user,
     resolve_settings,
     serves_default_demo_login,
@@ -141,6 +142,14 @@ def create_app(
         if demo is not None:
             demo.seed_if_empty(deps)
         else:
+            with deps.session() as session:
+                removed = retire_demo_accounts(session, deps.clock())
+            if removed:
+                log.warning(
+                    "Removed %d account(s) made in demo mode: this database was seeded by demo "
+                    "mode and is now started outside it.",
+                    len(removed),
+                )
             erp_sync.sync_catalog(deps)  # fails soft: logged, shown on Connections
         requeue_pending_drafts(deps)
         yield
@@ -186,7 +195,7 @@ def create_app(
     app.add_middleware(SecurityHeadersMiddleware, hsts=cookie_secure(settings))
     install_error_handlers(app)
     app.include_router(api_router(demo=demo is not None))
-    app.include_router(brand_router(settings.data_dir, require_user))
+    app.include_router(brand_router(settings.data_dir, require_user, require_admin))
 
     def ingest(message: InboundMessage) -> None:
         """Called by a webhook after it verified the signature: store now, draft later."""
@@ -218,8 +227,9 @@ def create_app(
     def login(body: LoginBody, request: Request) -> dict[str, str]:
         auth = request.app.state.auth
         address = request.client.host if request.client else ""
-        # Always check the password, so a locked-out client learns nothing from the timing.
-        valid = check_credentials(settings, body.username, body.password)
+        # A client that must wait is answered before any password is hashed, so a flood costs
+        # nothing. The limiter keys on the address and the typed name only, never on whether
+        # the account exists, so the 429 is the same for every name.
         wait = auth.limiter.retry_after(address, body.username)
         if wait:
             raise HTTPException(
@@ -227,12 +237,14 @@ def create_app(
                 detail="Too many failed logins. Try again later.",
                 headers={"Retry-After": str(wait)},
             )
-        if not valid:
+        found = auth.authenticate(body.username, body.password)
+        if found is None:
             auth.limiter.record_failure(address, body.username)
             raise HTTPException(status_code=401, detail="Invalid username or password")
         auth.limiter.record_success(address, body.username)
-        auth.start(request.session)
-        return {"username": settings.admin_username}
+        principal, row = found
+        auth.start(request.session, principal, row)
+        return {"username": principal.username, "role": principal.role}
 
     @app.post("/logout")
     def logout(request: Request) -> JSONResponse:

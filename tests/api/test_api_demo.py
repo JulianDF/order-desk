@@ -39,7 +39,7 @@ def test_api_requires_login(tmp_path, method, path):
 def test_app_info(client):
     info = client.get("/api/app").json()
     assert info["demo_mode"] is True
-    assert info["user"] == {"username": "admin"}
+    assert info["user"] == {"username": "admin", "role": "admin"}
     assert info["erp_provider"] == "simulated"
 
 

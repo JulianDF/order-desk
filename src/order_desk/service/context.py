@@ -4,14 +4,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from order_desk import rules
+from order_desk.actor import NON_PERSON_ACTORS
 from order_desk.domain import Customer, Line, Order, Product
-from order_desk.service.deps import Blocked, Deps, NotFound
+from order_desk.service.deps import Blocked, Deps, NotFound, StaleRequest
 from order_desk.store import repo
 from order_desk.store.mapping import to_order
-from order_desk.store.tables import RequestRow
+from order_desk.store.tables import EventRow, RequestRow
 
 READ_ONLY = "This request is read-only after handoff or linking."
 LOCKED_STATUSES = ("submitted", "linked")
@@ -71,6 +73,24 @@ def get_row(session: Session, request_id: str, *, lock: bool = False) -> Request
     if row is None:
         raise NotFound(f"Request {request_id} not found")
     return row
+
+
+def check_version(session: Session, row: RequestRow, expected: int | None) -> None:
+    """Refuse a save made from an outdated view. Call it with the row locked, before any
+    change. `expected` is the version the caller last saw; None skips the check, as for a
+    caller that does not track versions."""
+    if expected is None or expected == row.version:
+        return
+    actor = session.scalars(
+        select(EventRow.actor).where(EventRow.request_id == row.id).order_by(EventRow.pk.desc())
+    ).first()
+    if actor and actor not in NON_PERSON_ACTORS:
+        who = f"was changed by {actor}"
+    else:
+        who = "was updated automatically (a new message or a finished draft)"
+    raise StaleRequest(
+        f"This request {who} a moment ago. It has been reloaded; check it and try again."
+    )
 
 
 def claim_held(row: RequestRow, now: datetime) -> bool:

@@ -114,6 +114,8 @@ def load_models() -> None:
     """Import every module that defines tables, so Base.metadata knows all of them."""
     import order_desk.store.sessions  # noqa: F401
     import order_desk.store.tables  # noqa: F401
+    import order_desk.store.users  # noqa: F401
+    import order_desk.store.versioning  # noqa: F401
 
 
 def create_tables(engine: Engine) -> None:

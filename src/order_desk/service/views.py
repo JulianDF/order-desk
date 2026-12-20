@@ -351,6 +351,7 @@ def _request_detail(deps: Deps, request_id: str) -> dict[str, Any]:
         duplicate = _duplicate(session, deps, row)
         return {
             "id": row.id,
+            "version": row.version,
             "channel": row.channel,
             "channel_label": deps.channel_labels.get(row.channel, row.channel),
             "sender": row.sender,
@@ -475,6 +476,7 @@ def queue(deps: Deps, channel: str = "all", status: str = "open", q: str = "") -
             items.append(
                 {
                     "id": row.id,
+                    "version": row.version,
                     "channel": row.channel,
                     "channel_label": deps.channel_labels.get(row.channel, row.channel),
                     "customer": {"id": ctx.customer.id, "name": name} if ctx.customer else None,

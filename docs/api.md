@@ -5,8 +5,9 @@ The front end's only reference. Everything the UI shows is computed by the serve
 ## Conventions
 
 - Base path `/api`. JSON in, JSON out. Every `/api` endpoint needs the login session cookie (`order_desk_session`, set by `POST /login`). Without it the answer is `401 {"detail": "Not authenticated"}`.
-- Login and logout are outside `/api`: `POST /login` with `{"username": "...", "password": "..."}` (at most 200 and 1024 characters) answers `{"username": "admin"}` or `401`; `POST /logout` answers `{"ok": true}`. `GET /login` is the login page; `GET /` is the app page and redirects to `/login` (303) when not logged in.
+- Login and logout are outside `/api`: `POST /login` with `{"username": "...", "password": "..."}` (at most 200 and 1024 characters) answers `{"username": "admin", "role": "admin"}` (or `"role": "clerk"` for a clerk) or `401`; `POST /logout` answers `{"ok": true}`. `GET /login` is the login page; `GET /` is the app page and redirects to `/login` (303) when not logged in.
 - After repeated failed logins from one address, `POST /login` answers `429 {"detail": "Too many failed logins. Try again later."}` with a `Retry-After` header (seconds) until the wait is over, whatever the password. The wait grows with each further failure, up to 30 seconds per user name; many failures from one address lock that address for a minute.
+- Two roles: `admin` (the account from `ADMIN_USERNAME` and `ADMIN_PASSWORD`) and `clerk` (accounts the admin adds, see "Users"). Both can use every endpoint except those marked admin only: those answer `403 {"detail": "Only the admin can do this"}` to a clerk. The login form takes either account.
 - Every `POST`, `PUT`, `PATCH` and `DELETE` outside `/webhooks/` (the API, `/login`, `/logout`) must carry the header `X-Requested-With: order-desk`. Without it the answer is `403 {"detail": "Missing X-Requested-With header"}`. A request a browser marks as cross-site (`Sec-Fetch-Site` other than `same-origin`) or whose `Origin` is not the app's own (`PUBLIC_ORIGIN` when set, otherwise the `Host` header) is also refused with `403`.
 - Request bodies are limited: 64 KB for `/login`, `/logout` and the JSON API (`POST /api/brand` included), 1 MB for `/webhooks/...`. A larger body, declared or streamed, is refused with `413 {"detail": "Request body is too large"}`. `POST /api/brand/logo` has its own limit (below).
 - Every clerk action is a `POST` and answers with the updated request detail (the same shape as `GET /api/requests/{id}`), so the front end can replace what it shows with the response.
@@ -15,13 +16,14 @@ The front end's only reference. Everything the UI shows is computed by the serve
 - Errors are always `{"detail": "<text>"}`, where the text is meant for the clerk as is (for blocked actions it is the rule's own reason):
   - `401` not logged in
   - `404` unknown request, line or connection
-  - `409` the action is not allowed now (blocked by a rule or by the request's state)
-  - `403` missing `X-Requested-With` header or a cross-origin request (see above)
+  - `409` the action is not allowed now (blocked by a rule or by the request's state), or the request changed after the caller loaded it (`expected_version`, see "Edit conflicts")
+  - `403` missing `X-Requested-With` header or a cross-origin request (see above), or an admin-only endpoint called by a clerk
   - `413` request body too large
   - `415` wrong content type (brand endpoints, below)
   - `422` malformed input (wrong type, missing field, unknown customer or product)
   - `429` too many failed logins (`POST /login` only, with `Retry-After`)
   - `502` the ERP or a channel failed or refused; whatever was recorded (status `error`, an event, a failed message) is already saved, so fetch the request again
+- Edit conflicts: every request has a `version` number, which rises by one with every change to it (see "Edit conflicts" under "Request actions"). Callers that track it can send `expected_version` with an action.
 - In demo mode the `/api/demo/...` endpoints exist as well. Outside demo mode they answer `404`.
 
 ## Values
@@ -146,7 +148,7 @@ A request with `reconcile` set lists only `resolve_reconciliation`. A request wh
 ```json
 {
   "demo_mode": true,
-  "user": {"username": "admin"},
+  "user": {"username": "admin", "role": "admin"},
   "erp_provider": "simulated",
   "model_configured": true,
   "channels": ["email", "web", "whatsapp"],
@@ -156,7 +158,7 @@ A request with `reconcile` set lists only `resolve_reconciliation`. A request wh
 }
 ```
 
-`channels` lists the configured channels. `currency` is the `CURRENCY` setting (empty string when none; `ILS` in demo mode when unset). It is for display only: amounts come from the ERP in its own currency. `GET /api/me` answers `{"username": "admin"}`.
+`channels` lists the configured channels. `currency` is the `CURRENCY` setting (empty string when none; `ILS` in demo mode when unset). It is for display only: amounts come from the ERP in its own currency. `GET /api/me` answers `{"username": "admin", "role": "admin"}`. `role` is `admin` or `clerk`; the page uses it only to hide controls, the server enforces it.
 
 ### `GET /api/requests`
 
@@ -167,6 +169,7 @@ Query: `channel` = `all` (default), `whatsapp`, `email`, `web`; `status` = `open
   "items": [
     {
       "id": "K-1042",
+      "version": 7,
       "channel": "whatsapp",
       "channel_label": "WhatsApp",
       "customer": {"id": "acct-1", "name": "Account name"},
@@ -197,6 +200,7 @@ The request detail. Example (a demo request, names replaced by placeholders, `li
 ```json
 {
   "id": "K-1042",
+  "version": 7,
   "channel": "whatsapp",
   "channel_label": "WhatsApp",
   "sender": "+972555010001",
@@ -366,6 +370,18 @@ All answer with the request detail. Bodies are JSON objects; unknown fields are 
 | `POST /api/requests/{id}/answered` | `{"note": "Called: three cartons"}` (1 to 300 characters) | The customer answered outside the thread (by phone, in person). Ends the wait: `awaiting_reply` is cleared, status `waiting` becomes `open`, the approval is withdrawn, and the note is recorded in the history. `409` when no reply is awaited |
 | `POST /api/requests/{id}/resolve-reconciliation` | `{"erp_order_number": "SO-2084"}` or `{"erp_order_number": null}` | Only while `reconcile` is set (`409` otherwise). With a number (1 to 64 characters): the clerk checked the ERP and that order is this request's order, as it was sent; status `submitted`, and the confirmation waits for the clerk (`retry_confirmation`). With `null`: no valid ERP order exists for the request (any were cancelled there); status `open` under a new reference, approval and reviews cleared. `null` is refused with `409` when an ERP order number is already recorded. The key is required; an empty string is `422` |
 
+### Edit conflicts
+
+`version` is an integer, 1 for a new request. It rises by one in the same database transaction as every change a clerk could be looking at: a clerk's edit, a customer assignment, an approval or its withdrawal, a handoff step, a new message on the thread, a sent reply and the result of background drafting. Reading never changes it.
+
+Every `POST` action under `/api/requests/{id}` (the request actions, the line actions and the handoff) accepts an optional `expected_version` in its JSON body, next to the fields listed above. For an action that otherwise takes no body, send `{"expected_version": 7}`. It must be an integer of 1 or more (`422` otherwise).
+
+- Present and equal to the current version: the action goes ahead and its answer carries the new `version`.
+- Present and different: nothing is changed and the answer is `409 {"detail": "This request was changed by <user name> a moment ago. It has been reloaded; check it and try again."}`. When the last change was automatic (a new message or a finished draft) the text says `was updated automatically` instead of naming a user. The text says "reloaded" because the bundled page then fetches the request again; another client should do the same, and send the new `version` with its next action.
+- Left out: the action is not checked and works as before, so existing callers keep working. A caller that leaves it out can overwrite a colleague's change, and an edit made that way withdraws a colleague's approval as it always did.
+
+The bundled page always sends the version it last loaded. Actions that change a request in several steps (setting a customer, then reading stock and prices) check the version once, at the start.
+
 ### Line actions
 
 `{line}` is the line's `id` (`a`, `b`, ...). An unknown line is `404`.
@@ -424,6 +440,8 @@ Sorted by name. Use it for the "Choose an account" picker.
 
 ### `GET /api/connections`, `POST /api/connections/{name}/pause`, `POST /api/connections/{name}/resume`
 
+Pause and resume are admin only.
+
 `name` is `whatsapp`, `email`, `web` or `erp`. Pause and resume answer the full list. A paused ERP is not called at all (handoff, stock refresh and sync are refused). A paused channel sends nothing; incoming webhooks are still accepted and queued. Pausing a channel that is not configured is `409`.
 
 ```json
@@ -447,16 +465,37 @@ Newest first; `limit` 1 to 1000, default 200. Request events carry the request i
 ]
 ```
 
+### Users (admin only)
+
+Accounts the admin adds. The admin from the environment is not listed and cannot be changed here. Every endpoint below answers `401` when not logged in and `403` to a clerk. A user's `role` is always `clerk`. Responses never contain the password or its hash.
+
+| Endpoint | Body | Answer |
+| --- | --- | --- |
+| `GET /api/users` | none | list of users, sorted by name |
+| `POST /api/users` | `{"username": "...", "password": "..."}` | `201` and the new user |
+| `POST /api/users/{id}/password` | `{"password": "..."}` | the user; ends that user's sessions |
+| `POST /api/users/{id}/active` | `{"active": true}` or `false` | the user; a change ends that user's sessions, and a deactivated user cannot log in |
+| `DELETE /api/users/{id}` | none | `{"ok": true}`; ends that user's sessions |
+
+```json
+{"id": 2, "username": "dana", "role": "clerk", "active": true, "created_at": "2026-12-20T08:00:00+00:00", "updated_at": "2026-12-20T08:00:00+00:00"}
+```
+
+- `username`: 3 to 64 characters, letters, digits, dot, dash, underscore or `@`, starting with a letter or digit. Unique ignoring case (`409` when taken). `409` also when it equals the admin's user name or the name `system` (ignoring case), which the activity feed uses for automatic events. `422` when it does not fit the rule. The case the admin typed is kept for display; login ignores case.
+- `password`: 12 to 256 characters, not only spaces (`422` otherwise).
+- `404` for an unknown id.
+- Each change is recorded as an event in the activity feed under the admin's name: `User created: <name>`, `Password reset: <name>`, `User deactivated: <name>`, `User reactivated: <name>`, `User deleted: <name>`. Passwords are never in an event.
+
 ### Brand kit
 
-Served by the brand module, described in its own code: `GET /brand.json`, `GET /brand.css`, `GET /brand/logo` (no login), `POST /api/brand`, `POST /api/brand/logo`, `DELETE /api/brand` (login).
+Served by the brand module, described in its own code: `GET /brand.json`, `GET /brand.css`, `GET /brand/logo` (no login), `POST /api/brand`, `POST /api/brand/logo`, `DELETE /api/brand` (admin only; the three that change the brand answer `401` when not logged in and `403` to a clerk).
 
 - `POST /api/brand` takes `Content-Type: application/json`; any other type answers `415`. Its body falls under the 64 KB API limit (`413`).
 - `POST /api/brand/logo` takes a `multipart/form-data` upload with one `file` field. A file over 1 MB answers `413`; a file that is not PNG, JPEG, WebP or SVG answers `415`; an image that cannot be read answers `422`.
 
 ## Demo mode only
 
-These exist only when `GET /api/app` says `demo_mode: true`.
+These exist only when `GET /api/app` says `demo_mode: true`. `POST /api/demo/reset` is admin only and keeps the users and the record of sessions ended by logout; sessions still valid stay valid, so the admin who resets is not logged out.
 
 | Endpoint | Effect |
 | --- | --- |
