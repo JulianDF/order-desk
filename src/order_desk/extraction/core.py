@@ -29,6 +29,8 @@ MAX_REFERENCES = 20
 MAX_THREAD_MESSAGES = 30
 MAX_THREAD_CHARS = 24000
 MAX_MESSAGE_CHARS = 8000
+# The most catalog entries the model is shown; a larger catalog is narrowed (narrow_catalog).
+MAX_CATALOG_ENTRIES = 2000
 
 SYSTEM_PROMPT = """\
 You read a wholesale customer's messages and propose a draft order for a clerk to review.
@@ -427,8 +429,30 @@ def parse_draft(raw: Any, data: ExtractionInput) -> Draft:
 # Catalog narrowing
 
 
+def _stem(word: str) -> str:
+    """A word without a plain English plural ending: "keyboards" and "keyboard" compare equal, as do
+    "boxes" and "box", "batteries" and "battery". Deliberately small; it is not a real stemmer."""
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 4 and word.endswith(("ses", "xes", "zes", "ches", "shes")):
+        return word[:-2]
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
 def _tokens(text: str) -> set[str]:
-    return {t for t in re.findall(r"\w+", text.lower()) if len(t) > 1}
+    return {_stem(t) for t in re.findall(r"\w+", text.lower()) if len(t) > 1}
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Equal after `_stem`, or one is the start of the other with at most three more letters
+    ("espresso" and "espressos", "label" and "labels", "druck" and "drucker"). The shorter word
+    must have four letters or more, so short words match only exactly."""
+    if a == b:
+        return True
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 4 and len(long) - len(short) <= 3 and long.startswith(short)
 
 
 _SKU_LIKE = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-_./]*")
@@ -437,16 +461,17 @@ _SKU_LIKE = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-_./]*")
 def narrow_catalog(
     messages: list[ThreadMessage],
     catalog: list[CatalogEntry],
-    limit: int = 200,
+    limit: int = MAX_CATALOG_ENTRIES,
     always: Iterable[str] = (),
 ) -> list[CatalogEntry]:
     """Keep at most about `limit` entries for the model when the catalog is larger.
 
     Kept first: SKUs in `always` (the request's current lines and what the customer ordered
     before) and SKUs the customer wrote ("CUP-350", "cup350"). The rest of the room goes to
-    the entries sharing most words with the customer's messages. This is a word match, so a
-    message in another language than the catalog, or one using other words for a product,
-    can leave the right product out; the clerk can still pick any product by hand.
+    the entries sharing most words with the customer's messages. Words are compared without
+    plural endings and near forms count (`_same_word`). It is still a word match, so a message
+    in another language than the catalog, or one using other words for a product, can leave
+    the right product out; the clerk can still pick any product by hand.
 
     Returns the whole catalog when it is at or under the limit. Accessories listed in `fits`
     of a kept entry are kept too, so a product and its approved accessories stay together;
@@ -468,7 +493,8 @@ def narrow_catalog(
         if idx in forced:
             continue
         words = _tokens(f"{e.sku} {e.name} {e.category}")
-        scored.append((len(words & query), -idx, idx))
+        hits = sum(1 for w in words if w in query or any(_same_word(w, q) for q in query))
+        scored.append((hits, -idx, idx))
     scored.sort(reverse=True)
     room = max(limit - len(forced), 0)
     keep = forced | {idx for _, _, idx in scored[:room]}

@@ -171,3 +171,37 @@ def test_narrow_keeps_best_matches_and_fits():
 
 def test_catalog_fixture_sanity():
     assert len(CATALOG) == 4
+
+
+def _numbered_catalog(target_name: str, position: int = 40, size: int = 50) -> list[CatalogEntry]:
+    cat = [CatalogEntry(f"X{i:03d}", f"Item {i}", "misc", {"piece": 1}) for i in range(size)]
+    cat[position] = CatalogEntry("TGT", target_name, "misc", {"piece": 1})
+    return cat
+
+
+@pytest.mark.parametrize(
+    ("message", "name"),
+    [
+        ("please send 2 keyboards", "Keyboard"),
+        ("one keyboard", "Keyboards, wired"),
+        ("3 boxes", "Box"),
+        ("spare batteries", "Battery AA"),
+        ("two glasses", "Glass 30cl"),
+        ("some espressos", "Espresso beans"),
+    ],
+)
+def test_narrow_catalog_matches_plurals_and_near_forms(message, name):
+    cat = _numbered_catalog(name)
+    out = narrow_catalog([ThreadMessage("in", message)], cat, limit=5)
+    assert "TGT" in [e.sku for e in out]
+
+
+def test_narrow_catalog_short_words_match_only_exactly():
+    cat = _numbered_catalog("Cap")
+    out = narrow_catalog([ThreadMessage("in", "capital capes")], cat, limit=5)
+    assert "TGT" not in [e.sku for e in out]
+
+
+def test_narrow_catalog_default_limit_keeps_a_mid_sized_catalog_whole():
+    cat = big_catalog(500)
+    assert narrow_catalog([ThreadMessage("in", "anything")], cat) == cat
