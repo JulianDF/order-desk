@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "AI-assisted order entry: a model drafts orders from customer messages, fixed rules price them, a clerk approves."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = { text = "LicenseRef-Noncommercial-Fork-Attribution-1.0" }
 dependencies = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.30,<1",

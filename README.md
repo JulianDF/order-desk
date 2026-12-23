@@ -206,4 +206,4 @@ See also [`SECURITY.md`](SECURITY.md).
 
 ## Licence
 
-MIT. See [`LICENSE`](LICENSE).
+Free to download, run and modify for noncommercial use. Commercial use needs written permission: ask through [julianfeder.me](https://julianfeder.me). Modify it only in a fork, and credit Julian Feder with a link to this repository. The full terms are in [`LICENSE`](LICENSE). This is a source-available licence, not an open source one.
