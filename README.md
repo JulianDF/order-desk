@@ -1,10 +1,49 @@
-# Order desk
+# Order Desk
 
-AI-assisted order entry for a wholesale distributor. Customers order by WhatsApp, email and the website in their own words. The order desk drafts each order from the message with the right units, prices and stock, and a clerk approves every order before it reaches the ERP.
+Order Desk turns wholesale orders from WhatsApp, email and web forms into drafts for a clerk to approve. The ERP supplies the catalog, customer prices and available stock.
 
-## The problem
+[Watch the walkthrough](https://julianfeder.me/work/kav-order-desk/) · [Run locally](#how-to-run-it) · [Testing](#development) · [Deployment limits](#limits-and-security-notes)
+
+[![Order Desk walkthrough preview](https://julianfeder.me/media/kav-walkthrough.jpg)](https://julianfeder.me/work/kav-order-desk/)
+
+## Business problem
 
 Customers order by WhatsApp, email and the website, in their own words: "the big clear cups", "matching lids", "five packs of forks". A clerk works out which products and units they mean, looks up the customer's price and the stock, chases anything unclear, and types the order into the ERP by hand.
+
+## Workflow and integrations
+
+```mermaid
+flowchart TD
+  A[WhatsApp, email or web form] --> B[AI proposes order lines]
+  C[ERP catalog, without prices or stock] --> B
+  B --> D[Rules check units and duplicates, using ERP prices and stock]
+  D --> E{Clerk reviews}
+  E -->|Unclear| F[Ask customer]
+  F -->|Reply| B
+  E -->|Confirmed| G[Clerk approves]
+  G --> H[Re-read stock and prices, look up the order reference]
+  H -->|Changed, approval withdrawn| E
+  H --> I[Create Priority sales order]
+  I --> J[Confirm order number by WhatsApp or email]
+```
+
+### Design decisions
+
+A request for five packs can mean very different quantities across products. The clerk checks the proposed match and unit before submission. A unique order reference helps prevent duplicate entries when a handoff needs a retry.
+
+### Validation and deployment
+
+The demo includes 75 products, 10 customers and 15 requests, all synthetic. Try an ambiguous item and a duplicate request with the simulated ERP.
+
+- Demo mode calls no model. Its drafts are pre-written samples, so it shows the workflow, not how well a model reads orders.
+- A small [evaluation with a real model](evals/README.md) ran on 47 synthetic messages. `claude-sonnet-5-5` drafted 44 orders exactly right in each of two runs and flagged all 21 unsettled fields instead of guessing. One line per run was wrong with its product marked certain: a price question drafted as an order. Median latency was 2.1 seconds, and a request cost about $0.003 with a warm prompt cache or $0.017 without. A coding agent wrote both the messages and the labels, so this is not an accuracy figure for real customers.
+- The Priority connector is tested against an [in-process fake](tests/connectors/priority/fake_priority.py) that follows Priority's REST documentation. Validate the handoff on your own installation before live use.
+- The WhatsApp confirmation template has [not been tried against a live WhatsApp Business account](src/order_desk/connectors/whatsapp/README.md).
+- The in-memory queue assumes a single app process.
+
+### My role
+
+I made all the product decisions and devised the business logic. The engineering was done with coding agents, and I tested and reviewed the result.
 
 ## What it does
 
@@ -21,7 +60,7 @@ AI reads the message, rules hold the prices, a clerk approves.
 
 ### What the model does and does not decide
 
-The model only proposes lines: which product, which unit, how many, and which references the message quotes. It never sets a price, a unit size, a stock figure or an approval. Prices, units and stock are read from the ERP connector, and the rules in `src/order_desk/rules/` decide what blocks approval. Without a model configured, drafting is off and the clerk adds the lines by hand.
+The model only proposes lines: which product, which unit, how many, and which references the message quotes. It never sets a price, a unit size, a stock figure or an approval. Prices, units and stock are read from the ERP connector, and the rules in `src/order_desk/rules/` decide what blocks approval. In a live installation with no model configured, drafting is off and the clerk adds the lines by hand. Demo mode calls no model and uses pre-written sample drafts.
 
 ### Created once in the ERP
 
@@ -63,7 +102,7 @@ Then open http://127.0.0.1:8000.
 
 ### Demo mode
 
-With no `.env` file and no keys, the app starts in demo mode. It loads synthetic data from the `demo/` folder (a catalog of 75 products, 10 customers and 15 requests, all invented), with a simulated ERP and simulated channels. The default brand name and logo are also a sample and can be replaced in the Branding dialog. The login is `admin` / `admin`, shown on the login page only while that default login is in use. The demo data is invented sample data and is loaded only in demo mode. See [`demo/README.md`](demo/README.md).
+With no `.env` file and no keys, the app starts in demo mode. It loads synthetic data from the `demo/` folder (a catalog of 75 products, 10 customers and 15 requests, all invented), with a simulated ERP and simulated channels. The default brand name and logo are also a sample and can be replaced in the Branding dialog. The login is `admin` / `admin`, shown on the login page only while that default login is in use. The demo data is invented sample data and is loaded only in demo mode. No model is called: the drafts are pre-written samples, returned by [`extraction/recorded.py`](src/order_desk/extraction/recorded.py). See [`demo/README.md`](demo/README.md).
 
 `DEMO_MODE` is optional. Empty, demo mode applies when no model, ERP or channel variable is set (`LLM_PROVIDER`, `LLM_API_KEY`, `ERP_PROVIDER`, the WhatsApp variables, `WEBFORM_SECRET`, `MAILBOX_WEBHOOK_SECRET`). A half-configured setup is refused at startup instead of silently falling back to demo: if those are all empty but any other connector setting, `ADMIN_PASSWORD` or `SECRET_KEY` is set, the container exits with a message naming what is set. To run the demo on purpose with your own password, set `DEMO_MODE=true`; it accepts `ADMIN_PASSWORD` and `SECRET_KEY` but no connector settings. `DEMO_MODE=false` insists on a live installation.
 
