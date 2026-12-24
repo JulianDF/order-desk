@@ -383,7 +383,7 @@ def draft(deps: Deps, request_id: str) -> None:
             deps,
             request_id,
             "failed",
-            f"AI draft failed: {safe_error(exc)}. Re-run it or add lines by hand.",
+            f"{deps.draft_name} failed: {safe_error(exc)}. Re-run it or add lines by hand.",
         )
         return
     _apply_draft(deps, request_id, result)
@@ -398,7 +398,9 @@ def draft_in_background(deps: Deps, request_id: str) -> None:
             draft(deps, request_id)
         except Exception as exc:
             log.exception("drafting %s failed", request_id)
-            _record_failure(deps, request_id, "failed", f"AI draft failed: {safe_error(exc)}")
+            _record_failure(
+                deps, request_id, "failed", f"{deps.draft_name} failed: {safe_error(exc)}"
+            )
 
 
 def _inbound_texts(session: Session, request_id: str) -> list[str]:
@@ -430,7 +432,7 @@ def _apply_draft(deps: Deps, request_id: str, result: Draft) -> None:
             # a follow-up request of its own.
             row.drafting = "pending"
             repo.add_event(
-                session, now, "AI draft postponed until the ERP handoff ends", request_id
+                session, now, f"{deps.draft_name} postponed until the ERP handoff ends", request_id
             )
             session.commit()
             return
@@ -450,8 +452,10 @@ def _apply_draft(deps: Deps, request_id: str, result: Draft) -> None:
         texts = _inbound_texts(session, row.id)
         prefixes = [deps.request_prefix]
         row.quoted_references = quoted_references(result.references, texts, prefixes, row.id)
-        verb = "AI draft updated from the thread" if redraft else "AI draft created"
-        repo.add_event(session, now, f"{verb} · {len(ctx.order.lines)} lines", request_id)
+        what = "updated from the thread" if redraft else "created"
+        repo.add_event(
+            session, now, f"{deps.draft_name} {what} · {len(ctx.order.lines)} lines", request_id
+        )
         if redraft and changed:
             repo.add_event(session, now, "Changed lines need review again", request_id)
         duplicate = detect_duplicate(session, row, result.references, texts, prefixes)

@@ -199,3 +199,9 @@ def test_every_request_action_the_front_end_posts_exists():
     }
     assert {"/resolve-reconciliation", "/answered"} <= used
     assert used <= routes, sorted(used - routes)
+
+
+def test_demo_mode_says_drafts_are_samples(client):
+    script = client.get("/static/app.js").text
+    assert 'demo() ? "sample draft" : "AI draft"' in script
+    assert "Demo mode: drafts are pre-written samples. No AI model is called." in script

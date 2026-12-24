@@ -298,7 +298,8 @@ def review_all(deps: Deps, request_id: str, expected_version: int | None = None)
             done += rules.review_line(ctx.order, x, ctx.catalog, max_qty=deps.max_qty)
         label = f"All clear order lines reviewed ({done} lines)"
         if skipped:
-            label += f"; {skipped} AI-flagged {'line needs' if skipped == 1 else 'lines need'}"
+            flagged = "flagged" if deps.demo_mode else "AI-flagged"
+            label += f"; {skipped} {flagged} {'line needs' if skipped == 1 else 'lines need'}"
             label += " review one by one"
         return label
 
@@ -640,7 +641,9 @@ def redraft(deps: Deps, request_id: str, expected_version: int | None = None) ->
         row = get_row(session, request_id, lock=True)
         check_version(session, row, expected_version)
         ensure_editable(row, deps.clock())
-        repo.add_event(session, deps.clock(), "AI draft requested by the clerk", request_id)
+        repo.add_event(
+            session, deps.clock(), f"{deps.draft_name} requested by the clerk", request_id
+        )
         session.commit()
     with acting_as(SYSTEM):  # the clerk asked; the draft itself is the system's work
         drafting.draft(deps, request_id)
