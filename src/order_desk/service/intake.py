@@ -426,8 +426,8 @@ def _ingest_once(deps: Deps, message: InboundMessage, request_id: str | None) ->
                 session,
                 now,
                 f"More than {rules.rate_per_sender} messages from this sender within "
-                f"{_window_text(rules.rate_window)}: the message is stored, but no AI draft "
-                "was run. Re-run the draft or add the lines by hand.",
+                f"{_window_text(rules.rate_window)}: the message is stored, but no "
+                f"{deps.draft_name} was run. Re-run the draft or add the lines by hand.",
                 row.id,
             )
         session.add(

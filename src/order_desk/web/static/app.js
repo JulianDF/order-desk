@@ -48,6 +48,8 @@ let detailEpoch = 0;
 const channelLabels = { whatsapp: "WhatsApp", email: "Email", web: "Website" };
 const has = (d, name) => !!d && d.actions.includes(name);
 const demo = () => !!(st.app && st.app.demo_mode);
+// Demo mode calls no model, so its drafts are not called AI drafts.
+const draftName = () => (demo() ? "sample draft" : "AI draft");
 // The server refuses admin endpoints for a clerk; the page just does not offer them.
 const isAdmin = () => !!(st.app && st.app.user && st.app.user.role === "admin");
 
@@ -343,10 +345,10 @@ function draft(d, c, locked) {
   const checks = d.checks;
   const blocked = d.issues;
   const basis = d.prices_basis === "list" ? "List prices (no customer account confirmed)" : `Customer price list${currencyCode() ? ` · ${currencyCode()}` : ""}`;
-  return h`<section class="draft"><div class="section-label"><h3>${locked ? "Order record" : "Draft order"}</h3><span class="section-tools">${has(d, "redraft") ? h`<button class="text-btn" data-action="redraft">${icon("refresh")} Re-run AI draft</button>` : ""}<span class="ai-label">✧ AI draft</span></span></div>
+  return h`<section class="draft"><div class="section-label"><h3>${locked ? "Order record" : "Draft order"}</h3><span class="section-tools">${has(d, "redraft") ? h`<button class="text-btn" data-action="redraft">${icon("refresh")} Re-run ${draftName()}</button>` : ""}<span class="ai-label">✧ ${demo() ? "Sample draft" : "AI draft"}</span></span></div>
     <div class="order-context"><span>${icon("box")} ${c ? c.delivery || "Delivery pending" : "Delivery pending"}</span><span>${basis}</span></div>
     ${draftNote(d)}
-    ${pending && !d.lines.length ? h`<div class="pending-lines"><span class="spinner"></span>The AI is drafting this order. It will appear here in a moment.</div>` : ""}
+    ${pending && !d.lines.length ? h`<div class="pending-lines"><span class="spinner"></span>${demo() ? "The sample draft is being prepared." : "The AI is drafting this order."} It will appear here in a moment.</div>` : ""}
     ${d.lines.map((l, i) => lineCard(d, l, i, locked))}
     ${has(d, "add_line") ? h`<button class="btn add-line" data-action="addline">${icon("plus")} Add order line</button>` : ""}
     <div class="order-total"><span>Order total <small>Before tax · no delivery charges</small></span><strong>${money(d.total)}</strong></div>
@@ -364,18 +366,20 @@ function reviewAllLabel(d) {
 }
 
 function aiTag(on, text = "AI note") {
-  return on ? h`<span class="ai-tag" title="Written by the AI draft: check it against the message">${text}</span>` : "";
+  const label = demo() ? "Sample note" : text;
+  const title = demo() ? "From the pre-written demo sample: check it against the message" : "Written by the AI draft: check it against the message";
+  return on ? h`<span class="ai-tag" title="${title}">${label}</span>` : "";
 }
 
 function draftNote(d) {
   if (d.drafting === "pending" && d.lines.length) {
-    return h`<div class="drafting-note"><span class="spinner"></span>AI draft pending. This view updates when it finishes.</div>`;
+    return h`<div class="drafting-note"><span class="spinner"></span>${demo() ? "Sample draft" : "AI draft"} pending. This view updates when it finishes.</div>`;
   }
   if (d.drafting === "failed") {
-    return h`<div class="drafting-note">${icon("alert")} The AI draft failed. Re-run it, or add the lines by hand.</div>`;
+    return h`<div class="drafting-note">${icon("alert")} The ${draftName()} failed. Re-run it, or add the lines by hand.</div>`;
   }
   if (d.drafting === "rate_limited") {
-    return h`<div class="drafting-note">${icon("alert")} This sender sent more messages in the last hour than the order desk drafts automatically, so no AI draft was run. Re-run it, or add the lines by hand.</div>`;
+    return h`<div class="drafting-note">${icon("alert")} This sender sent more messages in the last hour than the order desk drafts automatically, so no ${draftName()} was run. Re-run it, or add the lines by hand.</div>`;
   }
   if (d.drafting === "unavailable") {
     return h`<div class="drafting-note">${icon("alert")} No AI model is configured. Add the order lines by hand.</div>`;
@@ -562,7 +566,7 @@ function showAnswered() {
 }
 
 function showAbout() {
-  dialog("Order desk help", h`<p>Review incoming requests, confirm the customer and check products, selling units and quantities against the original conversation.</p><p>Ask for clarification when information is missing. For shortages, review a compatible alternative and confirm the customer’s approval before proceeding.</p><p>Review all order lines, approve the handoff and create the ERP order. Use Connections to manage channels and Activity to follow the review history.</p>`, h`${demo() && isAdmin() ? h`<button class="btn" data-action="reset">${icon("refresh")} Reset demo data</button>` : ""}<button class="btn dark" data-action="close">Close</button>`);
+  dialog("Order desk help", h`<p>Review incoming requests, confirm the customer and check products, selling units and quantities against the original conversation.</p><p>Ask for clarification when information is missing. For shortages, review a compatible alternative and confirm the customer’s approval before proceeding.</p><p>Review all order lines, approve the handoff and create the ERP order. Use Connections to manage channels and Activity to follow the review history.</p>${demo() ? h`<p>Demo mode: drafts are pre-written samples. No AI model is called.</p>` : ""}`, h`${demo() && isAdmin() ? h`<button class="btn" data-action="reset">${icon("refresh")} Reset demo data</button>` : ""}<button class="btn dark" data-action="close">Close</button>`);
 }
 
 // ---------------------------------------------------------------- actions
@@ -687,15 +691,15 @@ const handlers = {
   async confirmcustomer(el) { await doAction(`${base()}/customer`, { customer_id: el.dataset.value }, "Customer account confirmed. Prices and stock were read for this customer."); return "skip"; },
   async reviewall() { await doAction(`${base()}/review-all`, undefined, "Lines reviewed. Approve the order to continue."); return "skip"; },
   async redraft() {
-    toast("Re-running the AI draft…");
-    await doAction(`${base()}/redraft`, undefined, "AI draft updated. Review the lines.");
+    toast(`Re-running the ${draftName()}…`);
+    await doAction(`${base()}/redraft`, undefined, `${demo() ? "Sample draft" : "AI draft"} updated. Review the lines.`);
     return "skip";
   },
   async sync() { await doAction(`${base()}/refresh-stock`, undefined, "Stock and prices refreshed. Review the current order lines."); return "skip"; },
   async hold() { await doAction(`${base()}/hold`); return "skip"; },
   async reopen() { await doAction(`${base()}/reopen`); return "skip"; },
   addline() { showAddLine(st.detail); return "skip"; },
-  clarify() { showCompose(st.detail, "Clarify the request", `Clarification for ${st.detail.customer ? st.detail.customer.contact || st.detail.customer.name : "this customer"}. Edit it before sending if needed.`, st.detail.suggested_clarification, "sendclarification", "Send clarification", st.detail.clarification_is_ai ? h`<p class="compose-tag">${aiTag(true, "AI-suggested")} Written by the AI draft. Read it before sending.</p>` : ""); return "skip"; },
+  clarify() { showCompose(st.detail, "Clarify the request", `Clarification for ${st.detail.customer ? st.detail.customer.contact || st.detail.customer.name : "this customer"}. Edit it before sending if needed.`, st.detail.suggested_clarification, "sendclarification", "Send clarification", st.detail.clarification_is_ai ? h`<p class="compose-tag">${aiTag(true, "AI-suggested")} ${demo() ? "Built from the sample draft; no model is called." : "Written by the AI draft."} Read it before sending.</p>` : ""); return "skip"; },
   async sendclarification() {
     const text = document.getElementById("compose-text").value.trim();
     closeDialog();

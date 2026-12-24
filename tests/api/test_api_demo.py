@@ -243,3 +243,10 @@ def test_mark_answered_ends_the_wait(client):
 def test_mark_answered_validates_its_body(client, body):
     client.post("/api/requests/K-1036/clarification")
     assert client.post("/api/requests/K-1036/answered", json=body).status_code == 422
+
+
+def test_demo_drafts_are_labelled_as_samples(client):
+    """Demo mode calls no model, so nothing it records may claim an AI draft."""
+    labels = [e["label"] for e in client.get("/api/requests/K-1042").json()["events"]]
+    assert any(label.startswith("Sample draft created") for label in labels)
+    assert not any("AI draft" in e["label"] for e in client.get("/api/activity").json())

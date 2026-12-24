@@ -62,8 +62,8 @@ def initials(name: str) -> str:
     return "".join(w[0] for w in name.split()[:2]).upper()
 
 
-def badge(row: RequestRow, check_list: list[str]) -> dict[str, str]:
-    """The status pill of a request, plus a pending AI draft."""
+def badge(row: RequestRow, check_list: list[str], draft_name: str) -> dict[str, str]:
+    """The status pill of a request, plus a pending draft."""
     if row.reconcile:
         return {"text": "Check ERP order", "tone": "red"}
     if row.status == "submitted":
@@ -78,7 +78,7 @@ def badge(row: RequestRow, check_list: list[str]) -> dict[str, str]:
         text, tone = fixed[row.status]
         return {"text": text, "tone": tone}
     if row.drafting == "pending" and not row.lines:
-        return {"text": "AI draft pending", "tone": "neutral"}
+        return {"text": f"{draft_name} pending", "tone": "neutral"}
     if check_list:
         if row.duplicate_of and not row.duplicate_resolved:
             return {"text": "Possible duplicate", "tone": "amber"}
@@ -360,7 +360,7 @@ def _request_detail(deps: Deps, request_id: str) -> dict[str, Any]:
             "preview": row.preview,
             "received_at": iso(row.received_at),
             "status": row.status,
-            "badge": badge(row, check_list),
+            "badge": badge(row, check_list, deps.draft_name),
             "customer": _customer(ctx),
             "suggested_customer": _suggested_customer(session, row),
             "owner": row.owner,
@@ -486,7 +486,7 @@ def queue(deps: Deps, channel: str = "all", status: str = "open", q: str = "") -
                     "preview": first or row.preview,
                     "received_at": iso(row.received_at),
                     "status": row.status,
-                    "badge": badge(row, check_list),
+                    "badge": badge(row, check_list, deps.draft_name),
                     "checks_count": len(check_list),
                     "erp_order_number": row.erp_order_number,
                     "submitted_total": money(row.submitted_total),

@@ -26,7 +26,7 @@
         "qty_confirmed": true,
         "reviewed": false,
         "source": "the big clear cups",
-        "reason": "“Large” matches two catalog items. History suggests 350 ml; confirm with the customer.",
+        "reason": "“Big” could mean the 350 ml or the 500 ml cup. 350 ml is a guess; confirm with the customer.",
         "candidates": [
           "CUP-350",
           "CUP-500"
@@ -237,7 +237,7 @@
     "customer": "garden",
     "channel": "whatsapp",
     "time": "08:56",
-    "subject": "More of the usual napkins",
+    "subject": "White napkins for tomorrow",
     "preview": "Ten sleeves of white napkins, tomorrow morning.",
     "sender": "+972555010005",
     "messages": [
@@ -359,7 +359,7 @@
     "customer": "feast",
     "channel": "whatsapp",
     "time": "08:37",
-    "subject": "Containers & forks · Friday event",
+    "subject": "Containers & forks for an event",
     "preview": "Eight cartons of containers and six of forks.",
     "sender": "+972555010008",
     "messages": [
@@ -450,7 +450,7 @@
     "customer": "daily",
     "channel": "web",
     "time": "08:25",
-    "subject": "Lunch service essentials",
+    "subject": "Containers & forks",
     "preview": "Four cartons of containers. Two cartons of forks.",
     "sender": "orders@daily.example",
     "messages": [
@@ -503,7 +503,7 @@
     "customer": null,
     "channel": "whatsapp",
     "time": "08:20",
-    "subject": "New number · identify customer",
+    "subject": "Napkins for Garden Café",
     "preview": "A familiar order from an unrecognized phone number.",
     "sender": "+972555019999",
     "messages": [

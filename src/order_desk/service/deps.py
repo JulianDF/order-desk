@@ -61,6 +61,11 @@ class Deps:
         default_factory=lambda: {"whatsapp": "WhatsApp", "email": "Email", "web": "Website"}
     )
 
+    @property
+    def draft_name(self) -> str:
+        """What events call a draft. Demo mode calls no model: its drafts are samples."""
+        return "Sample draft" if self.demo_mode else "AI draft"
+
     def session(self) -> Session:
         return self.session_factory()
 

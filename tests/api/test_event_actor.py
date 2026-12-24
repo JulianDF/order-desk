@@ -68,7 +68,7 @@ def test_ai_draft_events_are_the_systems_even_when_a_clerk_asks(client):
     before = len(client.get(f"/api/requests/{rid}").json()["events"])
     assert client.post(f"/api/requests/{rid}/redraft").status_code == 200
     new = client.get(f"/api/requests/{rid}").json()["events"][before:]
-    assert new[0] == {**new[0], "label": "AI draft requested by the clerk", "actor": CLERK}
+    assert new[0] == {**new[0], "label": "Sample draft requested by the clerk", "actor": CLERK}
     assert new[1:] and all(e["actor"] == SYSTEM for e in new[1:])
 
 
