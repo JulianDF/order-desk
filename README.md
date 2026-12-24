@@ -37,9 +37,13 @@ The demo includes 75 products, 10 customers and 15 requests, all synthetic. Try 
 
 - Demo mode calls no model. Its drafts are pre-written samples, so it shows the workflow, not how well a model reads orders.
 - There is no published accuracy evaluation with a real model yet.
-- The Priority connector is tested against an [in-process fake](tests/connectors/priority/fake_priority.py) that follows Priority's REST documentation. The repository records no run against a live Priority installation, so validate the handoff on yours before live use.
+- The Priority connector is tested against an [in-process fake](tests/connectors/priority/fake_priority.py) that follows Priority's REST documentation. Validate the handoff on your own installation before live use.
 - The WhatsApp confirmation template has [not been tried against a live WhatsApp Business account](src/order_desk/connectors/whatsapp/README.md).
 - The in-memory queue assumes a single app process.
+
+### My role
+
+I made all the product decisions and devised the business logic. The engineering was done with coding agents, and I tested and reviewed the result.
 
 ## What it does
 
