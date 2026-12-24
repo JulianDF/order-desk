@@ -37,10 +37,11 @@ order_desk = ["web/static/*", "web/brand_default/*", "migrations/*.mako", "migra
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # for `evals`, which is not part of the package
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = [".", "src", "tests"]
 extend-exclude = ["reference", "docs"]
 
 [tool.ruff.lint]
