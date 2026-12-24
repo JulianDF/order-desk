@@ -36,7 +36,7 @@ A request for five packs can mean very different quantities across products. The
 The demo includes 75 products, 10 customers and 15 requests, all synthetic. Try an ambiguous item and a duplicate request with the simulated ERP.
 
 - Demo mode calls no model. Its drafts are pre-written samples, so it shows the workflow, not how well a model reads orders.
-- There is no published accuracy evaluation with a real model yet.
+- A small [evaluation with a real model](evals/README.md) ran on 47 synthetic messages. `claude-sonnet-5-5` drafted 44 orders exactly right in each of two runs and flagged all 21 unsettled fields instead of guessing. One line per run was wrong with its product marked certain: a price question drafted as an order. Median latency was 2.1 seconds, and a request cost about $0.003 with a warm prompt cache or $0.017 without. A coding agent wrote both the messages and the labels, so this is not an accuracy figure for real customers.
 - The Priority connector is tested against an [in-process fake](tests/connectors/priority/fake_priority.py) that follows Priority's REST documentation. Validate the handoff on your own installation before live use.
 - The WhatsApp confirmation template has [not been tried against a live WhatsApp Business account](src/order_desk/connectors/whatsapp/README.md).
 - The in-memory queue assumes a single app process.
