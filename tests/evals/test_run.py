@@ -5,8 +5,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from evals.dataset import load_cases, load_catalog, to_input
-from evals.run import HARD_CAP_USD, PRICES, Budget, BudgetExceeded, MeteredClient, read_settings
+from evals.dataset import ROOT, load_cases, load_catalog, to_input
+from evals.run import (
+    HARD_CAP_USD,
+    PRICES,
+    Budget,
+    BudgetExceeded,
+    MeteredClient,
+    read_settings,
+    report,
+)
 from order_desk.extraction.anthropic_provider import AnthropicExtractor
 from order_desk.extraction.base import ExtractionError
 
@@ -90,3 +98,10 @@ def test_only_the_model_settings_are_read(tmp_path):
         "LLM_API_KEY": "k",
         "LLM_BASE_URL": "",
     }
+
+
+def test_the_published_tables_match_the_saved_runs():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    tables = report([ROOT / "results" / "run-1.json", ROOT / "results" / "run-2.json"])
+    for table in tables.split("\n\n")[:3]:
+        assert table in readme
