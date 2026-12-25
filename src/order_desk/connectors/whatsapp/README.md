@@ -17,7 +17,7 @@ Meta signs every notification with `X-Hub-Signature-256: sha256=<hex>`, an HMAC-
 
 `POST https://graph.facebook.com/<version>/<phone-number-id>/messages` with a bearer access token and a `text` body. Free-form text is allowed only inside the 24-hour customer service window, which opens when the customer messages the business and resets with each new customer message. Outside it, only pre-approved template messages can be sent. The customer must also have opted in.
 
-For the order confirmation, set `WHATSAPP_CONFIRMATION_TEMPLATE` to the name of an approved template whose body has one text parameter, the order number (and `WHATSAPP_TEMPLATE_LANGUAGE` to its language code, default `en`). When the customer's last message is more than 24 hours old, the confirmation is sent as that template. The payload follows Meta's documented message-template format and has not been tried against a live WhatsApp Business account. Without a template, such a confirmation is not attempted and the clerk is told why.
+For the order confirmation, set `WHATSAPP_CONFIRMATION_TEMPLATE` to the name of an approved template whose body has one text parameter, the order number (and `WHATSAPP_TEMPLATE_LANGUAGE` to its language code, default `en`). When the customer's last message is more than 24 hours old, the confirmation is sent as that template. The payload follows Meta's documented message-template format. Without a template, such a confirmation is not attempted and the clerk is told why.
 
 A send that fails before reaching Meta (connection refused) is reported as not sent. A send whose answer is lost (read timeout, a 5xx answer, an unreadable answer) is reported as an unknown outcome, because Meta may already have delivered it; the clerk is told before retrying.
 

@@ -82,8 +82,8 @@ base unit, written as the exact decimal, never rounded through a float), `PERCEN
 see below) and `ICODE` when `currency` is set. The order desk sends base units, so the
 quantity is in the unit sent and `QUANT` (the base quantity) follows from it.
 
-- Priority is expected to keep the `PRICE` it is sent. It also records where a price came
-  from (`PRSOURCENAME` on the line), which does not change a price that was sent.
+- The connector sends `PRICE` on every line, and the order total check described below flags
+  a difference. Priority also records where a price came from (`PRSOURCENAME` on the line), which does not change a price that was sent.
 - A line that does not state its `PERCENT` can get the customer's own part discount from
   Priority, so its total would be lower than the price sent times the quantity. The
   connector therefore sends `PERCENT: 0` on every line (`zero_line_discount`, on by default)
@@ -102,7 +102,7 @@ quantity is in the unit sent and `QUANT` (the base quantity) follows from it.
   (`QPRICE`, `DISPRICE`, `TOTPRICE`), the currency (`CODE`) and the tax code are filled by
   Priority.
 - The order number (`ORDNAME`) is in the response of the POST.
-- A rejected line is not expected to roll the order back: Priority creates the header first
+- A rejected line can leave the order header behind: Priority creates the header first
   and can keep it, with the lines it accepted before the bad one. After any `ErpRejected` the
   connector sets every live order carrying this reference to `cancel_status` (default
   `Canceled`; Priority does not delete orders). The order desk creates only after

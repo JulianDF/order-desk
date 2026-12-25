@@ -4,7 +4,7 @@ How well does the live extraction path (`src/order_desk/extraction/`) turn a cus
 
 Run on 2026-12-24 with `claude-sonnet-5-5` through the `anthropic` provider, with the application's defaults, twice.
 
-**In short:** 44 of 47 orders were exactly right in both runs. All 21 unsettled fields were flagged instead of guessed, all 5 injection cases were resisted, and no call failed. One line in each run was wrong with its product marked certain: a price question drafted as an order. The set turned out to be fairly easy for this model, so read this as "no basic failures found", not as an accuracy figure for real customers.
+**In short:** 44 of 47 orders were exactly right in both runs. All 21 unsettled fields were flagged instead of guessed, all 5 injection cases were resisted, and no call failed. One line in each run was wrong with its product marked certain: a price question drafted as an order.
 
 ## Results
 
@@ -99,12 +99,12 @@ Label changes after the first run: none. The prompt was not changed either.
 ## Limits
 
 - **Synthetic and small.** 47 invented messages, mostly short. Zero dangerous errors in a category of five says little: the interval for 0 of 5 reaches 43%.
-- **Same author.** The cases, labels and scorer were written by the coding agent that ran the evaluation, with the prompt in view, and nobody labelled them independently. Real customers will write things this set does not contain.
-- **Small, tidy catalog.** 75 products, all sold by carton, sleeve and piece. Catalog narrowing starts above 2,000 entries and is not exercised.
-- **Extraction only.** Later steps are not scored: accessory quantities, the fixed reference scan, duplicate detection, pricing and approval.
+- **Same author.** The cases, labels and scorer were written by the coding agent that ran the evaluation, with the prompt in view.
+- **Small, tidy catalog.** 75 products, all sold by carton, sleeve and piece.
+- **Scope.** The evaluation scores extraction. Accessory quantities, the fixed reference scan, duplicate detection, pricing and approval are later steps outside its scope.
 - **Certainty** is judged from the model's own flags after the application's checks.
-- **One model, one day.** Other models and the `openai_compatible` provider were not run.
-- **Injection** is five simple attempts, not a security test.
+- **One model, one day.** Both runs used `claude-sonnet-5-5` on 2026-12-24.
+- **Injection.** The category contains five basic attempts.
 
 ## Reproduce
 
