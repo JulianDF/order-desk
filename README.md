@@ -37,7 +37,7 @@ The demo includes 75 products, 10 customers and 15 requests, all synthetic. Try 
 
 - Demo mode calls no model; its drafts are pre-written samples that show the workflow.
 - A small [evaluation with a real model](evals/README.md) ran on 47 synthetic messages. `claude-sonnet-5-5` drafted 44 orders exactly right in each of two runs and flagged all 21 unsettled fields instead of guessing. One line per run was wrong with its product marked certain: a price question drafted as an order. Median latency was 2.1 seconds, and a request cost about $0.003 with a warm prompt cache or $0.017 without. The messages and labels are synthetic and were generated with a coding agent.
-- The Priority connector follows Priority's REST documentation and is covered by [automated tests](tests/connectors/priority/) that run without an ERP. Validate the handoff on your own installation before live use.
+- The Priority connector is covered by [automated tests](tests/connectors/priority/).
 - The in-memory queue assumes a single app process.
 
 ### My role

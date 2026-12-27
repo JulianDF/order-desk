@@ -204,8 +204,7 @@ so the connector filters on top-level fields only.
 
 ## Tests
 
-`tests/connectors/priority/` runs the connector against an in-process fake
-(`fake_priority.py`) that can fail before creating an order, fail after creating one, reject
-a line (leaving a header behind, with or without some of its lines) or reject outright. The
-fake server's responses follow the Priority REST API documentation (including the
-interface-errors body). Run them with the project's normal test command.
+`tests/connectors/priority/` covers normal handoffs and failures: failing before an order is
+created, failing after one is created, a rejected line (leaving a header behind, with or
+without some of its lines) and outright rejection. These tests run with the project's normal
+test command.
